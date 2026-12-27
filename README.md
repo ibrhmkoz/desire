@@ -1,60 +1,56 @@
-# merit
+# desire
 
-Compose `[0, 1]` Harrington desirability scores (a common scale where `0` is unacceptable and `1` is ideal) into an inspectable figure of merit. Zero dependencies.
+Compose `[0, 1]` Harrington desirability scores (a common scale where `0` is unacceptable and `1` is ideal) into a queryable tree. Zero dependencies.
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/ibrhmkoz/merit.svg)](https://pkg.go.dev/github.com/ibrhmkoz/merit)
+[![Go Reference](https://pkg.go.dev/badge/github.com/ibrhmkoz/desire.svg)](https://pkg.go.dev/github.com/ibrhmkoz/desire)
 
 ```sh
-go get github.com/ibrhmkoz/merit
+go get github.com/ibrhmkoz/desire
 ```
 
 ## Example
 
-Map each raw signal and its red-line cliff to `[0, 1]` once at the `Leaf` boundary (`0` = unacceptable, `1` = ideal). Compose them into a tree you can print and query.
+Map each raw signal and its red-line cliff to `[0, 1]` once at the `Leaf` boundary (`0` = unacceptable, `1` = ideal). Compose them into a tree you can query at any branch.
 
 ```go
-func httpErrors(rate float64) merit.Node {
+func httpErrors(rate float64) desire.Node {
     if rate < 0 || rate > 0.05 { // Red line lives at the leaf boundary.
-        return merit.Leaf("HTTP5xx", 0)
+        return desire.Leaf("HTTP5xx", 0)
     }
-    return merit.Leaf("HTTP5xx", math.Exp(-rate/0.02))
+    return desire.Leaf("HTTP5xx", math.Exp(-rate/0.02))
 }
 
-quality := merit.Harmonic("Quality",
-    merit.Leaf("Accuracy", 0.92),
-    merit.Leaf("Coverage", 0.85),
+quality := desire.Harmonic("Quality",
+    desire.Leaf("Accuracy", 0.92),
+    desire.Leaf("Coverage", 0.85),
 )
 
-m := merit.WeightedGeometric("M",
-    merit.Weight(quality, 4),
-    merit.Weight(merit.Leaf("Speed", 0.70), 1),
+d := desire.WeightedGeometric("D",
+    desire.Weight(quality, 4),
+    desire.Weight(desire.Leaf("Speed", 0.70), 1),
 )
 
-fmt.Print(m)
-fmt.Printf("quality only: %.4f\n", m.At("Quality").Score())
+fmt.Printf("overall: %.4f\n", d.Score())
+fmt.Printf("quality: %.4f\n", d.At("Quality").Score())
 ```
 
 ```text
-0.8434 ▕████████▍ ▏ M (geometric)
-0.8836 ▕████████▉ ▏ ├─ 80% Quality (harmonic)
-0.9200 ▕█████████▎▏ │  ├─ Accuracy
-0.8500 ▕████████▌ ▏ │  └─ Coverage
-0.7000 ▕███████   ▏ └─ 20% Speed
-quality only: 0.8836
+overall: 0.8434
+quality: 0.8836
 ```
 
 ## Design
 
 ### 1. Flat Trees, One Boundary
 
-Different signals speak different units. Latency uses milliseconds, error rates use ratios, and retries use counts. Every node in `merit` speaks one unit (`[0, 1]` Harrington desirability).
+Different signals speak different units. Latency uses milliseconds, error rates use ratios, and retries use counts. Every node in `desire` speaks one unit (`[0, 1]` Harrington desirability).
 
 Keep raw measurements and red lines inside `Leaf` constructors. Do not split a tree into taxonomy folders like `Guardrails` vs. `Utility`. Every branch must express a real trade-off.
 
 ```text
 No (taxonomy folders, duplicate reads):       Yes (flat tree, one leaf per signal):
 
-M                                             M (geometric)
+D                                             D (geometric)
 ├─ Guardrails                                 ├─ Quality (harmonic)
 │  ├─ HTTP5xxRedLine                          │  ├─ Accuracy  (red line + curve)
 │  └─ LatencyRedLine                          │  └─ Coverage  (red line + curve)
@@ -65,12 +61,12 @@ M                                             M (geometric)
 
 ### 2. Only Three Combinators
 
-Like Dijkstra banning `GOTO`, `merit` removes operators that silently break composition. Every combinator obeys two invariants:
+Like Dijkstra banning `GOTO`, `desire` removes operators that silently break composition. Every combinator obeys two invariants.
 
 1. **Idempotent.** `op(x, ..., x) = x`. Adding children never shrinks or inflates the scale.
 2. **Continuously zero-absorbing.** As any active child approaches `0`, the result smoothly approaches `0`. `0` is not a magic sentinel. It is the continuous bottom of `[0, 1]`.
 
-Only three trade-offs remain:
+Only three trade-offs remain.
 
 | Combinator | Trade-off | `(0.90, 0.40)` | Use when |
 | :--- | :--- | :---: | :--- |
@@ -78,7 +74,7 @@ Only three trade-offs remain:
 | `Harmonic` / `WeightedHarmonic` | Bottleneck, smooth gradient | `0.5538` | Precision/recall pairs (F1), flat rollout trees where one bad signal must stand out. |
 | `Geometric` / `WeightedGeometric` | Proportional (constant elasticity) | `0.6000` | Distinct axes like Quality vs. Speed. A 10% drop has the same relative cost everywhere. |
 
-Weights are relative and normalized automatically (`4:1` equals `0.80:0.20`). Non-positive or non-finite weights drop out cleanly and render a muted gutter.
+Weights are relative and normalized automatically (`4:1` equals `0.80:0.20`). Non-positive or non-finite weights drop out cleanly.
 
 #### Excluded on Purpose
 
@@ -100,33 +96,10 @@ Degradation on `(x, 1, 1, 1, 1)` as one leaf approaches `0`:
 
 ### 3. Test Your Metric Like Software
 
-Every metric invites gaming (Goodhart's law). Snapshot the math visually instead of guessing from isolated floats.
+Every metric invites gaming (Goodhart's law). Test your evaluation tree against adversarial inputs before trusting it.
 
-Plot leaf curves with `merit.Curve(httpErrors, 0, 0.07)` to spot steep cliffs before small measurement jitter zeroes out a run:
-
-```text
-     ┌────────────────────────────────┐ HTTP5xx
-1.00 ┤█▄                              │
-     │███▅▁                           │
-0.50 ┤█████▇▄▂                        │
-     │█████████▆▅▄▂▁                  │
-0.00 ┤███████████████▇▇▆▅▅▄▄▃         │
-     └────────────────────────────────┘
-      0           0.035           0.07
-```
-
-Compare honest vs. adversarial runs with `merit.Diff(honest, cheated)` to see every trade-off vector at once:
-
-```text
--0.1253 ▕···········◄─○··▏ 0.8434 → 0.7181 M (geometric)
--0.2140 ▕··········◄──○··▏ 0.8836 → 0.6696 ├─ 80% Quality (harmonic)
-+0.0200 ▕··············►·▏ 0.9200 → 0.9400 │  ├─ Accuracy
--0.3300 ▕········◄────○··▏ 0.8500 → 0.5200 │  └─ Coverage
-+0.2500 ▕···········○──►·▏ 0.7000 → 0.9500 └─ 20% Speed
-```
-
-- **Adversarial attacks.** Skip hard inputs to look fast. Relabel failures as timeouts. Snapshot `merit.Diff(honest, cheated)` to verify the cheat loses.
-- **Golden pairs.** Pick `(better, worse)` runs where human judgment is certain, and assert `Evaluate(better).Score() > Evaluate(worse).Score()`.
+- **Adversarial attacks.** Skip hard inputs to look fast. Relabel failures as timeouts. Assert `evaluate(honest).Score() > evaluate(cheated).Score()`.
+- **Golden pairs.** Pick `(better, worse)` runs where human judgment is certain. Assert `evaluate(better).Score() > evaluate(worse).Score()`.
 - **Boundaries and jitter.** Assert behavior on `0`, `NaN`, `Inf`, negative inputs, and small timing noise.
 
 ## License
