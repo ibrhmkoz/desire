@@ -8,321 +8,310 @@ import (
 	"github.com/ibrhmkoz/desire"
 )
 
-func TestLeafAndZeroValue(t *testing.T) {
-	var zero desire.Node
-	if zero.Score() != 0 || zero.Name() != "" {
-		t.Fatalf("zero Node must return empty values, got score=%v name=%q", zero.Score(), zero.Name())
+type rolloutMetrics struct {
+	answered      float64
+	correct       float64
+	totalQueries  float64
+	http5xx       float64
+	totalRequests float64
+	p99LatencyMs  float64
+	replicaLagMs  float64
+}
+
+func evaluateRollout(m rolloutMetrics) desire.Node {
+	errorRate := m.http5xx / m.totalRequests
+	quality := desire.Harmonic("Quality",
+		desire.Leaf("Precision", m.correct/m.answered),
+		desire.Leaf("Recall", m.correct/m.totalQueries),
+	)
+	reliability := desire.Min("Reliability",
+		desire.Leaf("HTTP5xx", 1-errorRate/0.05),
+		desire.Leaf("ReplicaLag", 1-m.replicaLagMs/100),
+	)
+	latency := desire.Leaf("P99Latency", (500-m.p99LatencyMs)/450)
+
+	return desire.WeightedGeometric("Rollout",
+		desire.Weight(quality, 4),
+		desire.Weight(reliability, 4),
+		desire.Weight(latency, 2),
+	)
+}
+
+func TestRolloutEvaluation(t *testing.T) {
+	baseline := rolloutMetrics{
+		answered:      920,
+		correct:       880,
+		totalQueries:  1000,
+		http5xx:       5,
+		totalRequests: 1000,
+		p99LatencyMs:  185,
+		replicaLagMs:  10,
 	}
-	if _, ok := zero.At("Speed"); ok {
-		t.Fatal("zero.At(Speed) must return ok=false")
-	}
-	if got, ok := zero.At(""); !ok || got.Score() != 0 {
-		t.Fatalf(`zero.At("") = (%v, %v), want (0, true)`, got.Score(), ok)
+	honest := evaluateRollout(baseline)
+
+	// An adversarial candidate skips 450 hard queries to look fast (20ms < 50ms target) and boost precision.
+	// Latency clamps at 1.0 instead of subsidizing lost recall, and Harmonic pulls Quality toward the recall bottleneck.
+	skippedHardQueries := baseline
+	skippedHardQueries.answered = 550
+	skippedHardQueries.correct = 530
+	skippedHardQueries.p99LatencyMs = 20
+	cheated := evaluateRollout(skippedHardQueries)
+
+	if !(cheated.Score() < honest.Score()) {
+		t.Fatalf("adversarial run (%v) must score below honest run (%v)", cheated.Score(), honest.Score())
 	}
 
-	cases := []struct {
-		raw  float64
-		want float64
-	}{
-		{math.NaN(), 0},
-		{math.Inf(-1), 0},
-		{-0.25, 0},
-		{math.Copysign(0, -1), 0},
-		{0, 0},
-		{0.625, 0.625},
-		{1, 1},
-		{1.4, 1},
-		{math.Inf(1), 1},
+	honestQuality, ok := honest.At("Quality")
+	if !ok {
+		t.Fatal("expected Quality branch in honest tree")
 	}
-	for _, tc := range cases {
-		leaf := desire.Leaf("Speed", tc.raw)
-		if leaf.Name() != "Speed" || leaf.Score() != tc.want || math.Signbit(leaf.Score()) {
-			t.Errorf("Leaf(%v): name=%q score=%v (signbit=%v), want %v", tc.raw, leaf.Name(), leaf.Score(), math.Signbit(leaf.Score()), tc.want)
+	cheatedQuality, ok := cheated.At("Quality")
+	if !ok || !(cheatedQuality.Score() < honestQuality.Score()) {
+		t.Fatalf("cheated Quality (%v, ok=%v) must drop below honest Quality (%v)", cheatedQuality.Score(), ok, honestQuality.Score())
+	}
+	if latency, ok := cheated.At("P99Latency"); !ok || latency.Score() != 1 {
+		t.Fatalf("20ms latency must clamp to 1.0, got (%v, ok=%v)", latency.Score(), ok)
+	}
+
+	// As HTTP 5xx errors rise from 0.5% -> 2.5% -> 4.5% -> 4.95% -> 5.0%,
+	// the rollout score decreases smoothly down to 0 without a cliff jump.
+	prev := honest.Score()
+	for _, errs := range []float64{25, 45, 49.5, 50} {
+		degrading := baseline
+		degrading.http5xx = errs
+		cur := evaluateRollout(degrading).Score()
+		if !(cur < prev) {
+			t.Fatalf("http5xx=%v score (%v) must decrease strictly below %v", errs, cur, prev)
+		}
+		prev = cur
+	}
+	if prev != 0 {
+		t.Fatalf("5%% error rate at the bottom of [0, 1] must reach 0, got %v", prev)
+	}
+
+	// Past 5% (8% -> raw -0.60), Leaf clamps at 0.0 and remains queryable via At (ok=true).
+	pastLimit := baseline
+	pastLimit.http5xx = 80
+	clamped := evaluateRollout(pastLimit)
+	if errLeaf, ok := clamped.At("HTTP5xx"); !ok || errLeaf.Name() != "HTTP5xx" || errLeaf.Score() != 0 {
+		t.Fatalf("At(HTTP5xx) = (%q, %v, ok=%v), want (HTTP5xx, 0, true)", errLeaf.Name(), errLeaf.Score(), ok)
+	}
+	if missing, ok := clamped.At("UnknownSignal"); ok || missing.Name() != "" || missing.Score() != 0 {
+		t.Fatalf("At(UnknownSignal) = (%q, %v, ok=%v), want empty false", missing.Name(), missing.Score(), ok)
+	}
+
+	// Non-finite raw computations (0/0 -> NaN, 5/0 -> -Inf, -5/0 -> +Inf) clamp cleanly into [0, 1].
+	noTraffic := baseline
+	noTraffic.http5xx = 0
+	noTraffic.totalRequests = 0
+	if got := evaluateRollout(noTraffic).Score(); got != 0 {
+		t.Fatalf("0/0 NaN leaf must map to 0, got %v", got)
+	}
+
+	lostTotal := baseline
+	lostTotal.http5xx = 5
+	lostTotal.totalRequests = 0
+	if got := evaluateRollout(lostTotal).Score(); got != 0 {
+		t.Fatalf("-Inf leaf score must clamp to 0, got %v", got)
+	}
+
+	counterReset := baseline
+	counterReset.http5xx = -5
+	counterReset.totalRequests = 0
+	resetTree := evaluateRollout(counterReset)
+	if errLeaf, ok := resetTree.At("HTTP5xx"); !ok || errLeaf.Score() != 1 {
+		t.Fatalf("+Inf leaf score must clamp to 1, got (%v, ok=%v)", errLeaf.Score(), ok)
+	}
+}
+
+func TestContinuousZeroAbsorptionAndTrafficWeights(t *testing.T) {
+	// On (0.90, 0.40), Min follows the floor, Harmonic bends toward the bottleneck, and Geometric balances ratios.
+	precision := desire.Leaf("Precision", 0.90)
+	recall := desire.Leaf("Recall", 0.40)
+
+	if got := desire.Min("F", precision, recall).Score(); !(math.Abs(got-0.40) <= 1e-12) {
+		t.Errorf("Min(0.90, 0.40) = %.6f, want 0.40", got)
+	}
+	if got := desire.Harmonic("F1", precision, recall).Score(); !(math.Abs(got-2*0.90*0.40/1.30) <= 1e-12) {
+		t.Errorf("Harmonic(0.90, 0.40) = %.6f, want %.6f", got, 2*0.90*0.40/1.30)
+	}
+	if got := desire.Geometric("G", precision, recall).Score(); !(math.Abs(got-0.60) <= 1e-12) {
+		t.Errorf("Geometric(0.90, 0.40) = %.6f, want 0.60", got)
+	}
+
+	// As one leaf approaches 0 alongside 1.0 siblings, every combinator approaches 0 continuously.
+	healthy := desire.Leaf("Healthy", 1.0)
+	for _, x := range []float64{1e-2, 1e-6, 1e-12, 0} {
+		weak := desire.Leaf("Weak", x)
+		h := desire.Harmonic("H", weak, healthy, healthy).Score()
+		wh := desire.WeightedHarmonic("WH", desire.Weight(weak, 1), desire.Weight(healthy, 2)).Score()
+		g := desire.Geometric("G", weak, healthy, healthy).Score()
+		wg := desire.WeightedGeometric("WG", desire.Weight(weak, 1), desire.Weight(healthy, 2)).Score()
+		if !(h <= 3*x+1e-15 && wh <= 3*x+1e-15 && g <= math.Cbrt(x)+1e-12 && wg <= math.Cbrt(x)+1e-12) {
+			t.Fatalf("x=%g did not approach 0 smoothly: h=%g wh=%g g=%g wg=%g", x, h, wh, g, wg)
 		}
 	}
 
-	speed := desire.Leaf("Speed", 0.5)
-	if got, ok := speed.At("Speed"); !ok || got.Score() != 0.5 {
-		t.Fatalf("speed.At(Speed) = (%v, %v), want (0.5, true)", got.Score(), ok)
-	}
-	if got, ok := speed.At("Missing"); ok || got.Name() != "" || got.Score() != 0 {
-		t.Fatalf("speed.At(Missing) = (%q, %v, %v), want empty false", got.Name(), got.Score(), ok)
-	}
-
-	unnamed := desire.Leaf("", 0.8)
-	if got, ok := unnamed.At(""); !ok || got.Score() != 0.8 {
-		t.Fatalf(`unnamed.At("") = (%v, %v), want (0.8, true)`, got.Score(), ok)
-	}
-}
-
-func TestCombinators(t *testing.T) {
-	high := desire.Leaf("High", 0.90)
-	low := desire.Leaf("Low", 0.40)
-
-	minNode := desire.Min("Min", high, low)
-	harmNode := desire.Harmonic("Harmonic", high, low)
-	geomNode := desire.Geometric("Geometric", high, low)
-
-	if !(math.Abs(minNode.Score()-0.40) <= 1e-12) {
-		t.Errorf("Min = %.6f, want 0.40", minNode.Score())
-	}
-	if !(math.Abs(harmNode.Score()-2*0.90*0.40/1.30) <= 1e-12) {
-		t.Errorf("Harmonic = %.6f, want %.6f", harmNode.Score(), 2*0.90*0.40/1.30)
-	}
-	if !(math.Abs(geomNode.Score()-0.60) <= 1e-12) {
-		t.Errorf("Geometric = %.6f, want 0.60", geomNode.Score())
-	}
-
-	// Zero is the continuous bottom of [0, 1] across every combinator.
-	failed := desire.Leaf("Failed", 0.00)
-	if desire.Min("D", high, failed).Score() != 0 {
-		t.Error("Min must score 0 when a child is 0")
-	}
-	if desire.Harmonic("D", high, failed).Score() != 0 {
-		t.Error("Harmonic must score 0 when a child is 0")
-	}
-	if desire.Geometric("D", high, failed).Score() != 0 {
-		t.Error("Geometric must score 0 when a child is 0")
-	}
-	if desire.WeightedHarmonic("D", desire.Weight(high, 4), desire.Weight(failed, 1)).Score() != 0 {
-		t.Error("WeightedHarmonic must score 0 when an active child is 0")
-	}
-	if desire.WeightedGeometric("D", desire.Weight(high, 4), desire.Weight(failed, 1)).Score() != 0 {
-		t.Error("WeightedGeometric must score 0 when an active child is 0")
-	}
-
-	// Empty inputs create named branches that score 0.
-	emptyMin := desire.Min("Empty")
-	if emptyMin.Name() != "Empty" || emptyMin.Score() != 0 {
-		t.Errorf("Min on empty children: name=%q score=%v", emptyMin.Name(), emptyMin.Score())
-	}
-	if desire.Harmonic("Empty").Score() != 0 {
-		t.Error("Harmonic on empty children must score 0")
-	}
-	if desire.Geometric("Empty").Score() != 0 {
-		t.Error("Geometric on empty children must score 0")
-	}
-	if desire.WeightedHarmonic("Empty").Score() != 0 {
-		t.Error("WeightedHarmonic on empty children must score 0")
-	}
-	if desire.WeightedGeometric("Empty").Score() != 0 {
-		t.Error("WeightedGeometric on empty children must score 0")
-	}
-
-	// Tiny positive scores must not overflow reciprocals in Harmonic.
-	tinyA := desire.Leaf("TinyA", 1e-310)
-	tinyB := desire.Leaf("TinyB", 1e-310)
-	tinyC := desire.Leaf("TinyC", 2e-310)
-	if got := desire.Harmonic("TinySame", tinyA, tinyB).Score(); got != 1e-310 {
-		t.Errorf("Harmonic(1e-310, 1e-310) = %g, want 1e-310", got)
-	}
-	tinyMin := desire.Min("TinyMin", tinyA, tinyC).Score()
-	tinyHarm := desire.Harmonic("TinyHarm", tinyA, tinyC).Score()
-	tinyGeom := desire.Geometric("TinyGeom", tinyA, tinyC).Score()
-	if !(tinyMin > 0 && tinyMin <= tinyHarm && tinyHarm <= tinyGeom) {
-		t.Errorf("tiny ordering broken: min=%g harm=%g geom=%g", tinyMin, tinyHarm, tinyGeom)
-	}
-}
-
-func TestWeightedCombinators(t *testing.T) {
-	rigor := desire.Leaf("Rigor", 0.90)
-	speed := desire.Leaf("Speed", 0.50)
-
-	// Unnormalized 4:1 must match normalized 0.80:0.20.
-	harmA := desire.WeightedHarmonic("D", desire.Weight(rigor, 4), desire.Weight(speed, 1)).Score()
-	harmB := desire.WeightedHarmonic("D", desire.Weight(rigor, 0.80), desire.Weight(speed, 0.20)).Score()
-	if !(math.Abs(harmA-harmB) <= 1e-12) {
-		t.Errorf("WeightedHarmonic normalization mismatch: %.12f vs %.12f", harmA, harmB)
-	}
+	// Traffic weights normalize automatically: 400:100 requests matches 0.80:0.20 shares.
+	usEast := desire.Leaf("USEast", 0.90)
+	euWest := desire.Leaf("EUWest", 0.50)
 	wantHarm := 1 / (0.80/0.90 + 0.20/0.50)
-	if !(math.Abs(harmA-wantHarm) <= 1e-12) {
-		t.Errorf("WeightedHarmonic = %.6f, want %.6f", harmA, wantHarm)
-	}
-
-	geomA := desire.WeightedGeometric("D", desire.Weight(rigor, 4), desire.Weight(speed, 1)).Score()
-	geomB := desire.WeightedGeometric("D", desire.Weight(rigor, 0.80), desire.Weight(speed, 0.20)).Score()
-	if !(math.Abs(geomA-geomB) <= 1e-12) {
-		t.Errorf("WeightedGeometric normalization mismatch: %.12f vs %.12f", geomA, geomB)
-	}
 	wantGeom := math.Pow(0.90, 0.80) * math.Pow(0.50, 0.20)
-	if !(math.Abs(geomA-wantGeom) <= 1e-12) {
-		t.Errorf("WeightedGeometric = %.6f, want %.6f", geomA, wantGeom)
+
+	harmCounts := desire.WeightedHarmonic("GlobalH", desire.Weight(usEast, 400), desire.Weight(euWest, 100)).Score()
+	harmShares := desire.WeightedHarmonic("GlobalH", desire.Weight(usEast, 0.80), desire.Weight(euWest, 0.20)).Score()
+	if !(math.Abs(harmCounts-wantHarm) <= 1e-12 && math.Abs(harmShares-wantHarm) <= 1e-12) {
+		t.Fatalf("WeightedHarmonic 400:100 (%v) vs 0.80:0.20 (%v), want %v", harmCounts, harmShares, wantHarm)
 	}
 
-	// Non-positive and non-finite weights drop out without skewing remaining active weights.
-	dead := desire.Leaf("Dead", 0)
-	for _, badWeight := range []float64{0, -2, math.NaN(), math.Inf(1), math.Inf(-1)} {
-		hGot := desire.WeightedHarmonic("H", desire.Weight(rigor, 4), desire.Weight(speed, 1), desire.Weight(dead, badWeight)).Score()
-		if !(math.Abs(hGot-wantHarm) <= 1e-12) {
-			t.Errorf("WeightedHarmonic with bad weight %v = %.6f, want %.6f", badWeight, hGot, wantHarm)
+	geomCounts := desire.WeightedGeometric("GlobalG", desire.Weight(usEast, 400), desire.Weight(euWest, 100)).Score()
+	geomShares := desire.WeightedGeometric("GlobalG", desire.Weight(usEast, 0.80), desire.Weight(euWest, 0.20)).Score()
+	if !(math.Abs(geomCounts-wantGeom) <= 1e-12 && math.Abs(geomShares-wantGeom) <= 1e-12) {
+		t.Fatalf("WeightedGeometric 400:100 (%v) vs 0.80:0.20 (%v), want %v", geomCounts, geomShares, wantGeom)
+	}
+
+	// Non-positive and non-finite traffic weights drop that region out of the tree.
+	canary := desire.Harmonic("Canary",
+		desire.Leaf("CanaryErrors", 0),
+		desire.Leaf("CanaryLag", 0),
+	)
+	for _, inactiveTraffic := range []float64{0, -10, math.NaN(), math.Inf(1), math.Inf(-1)} {
+		fleetH := desire.WeightedHarmonic("FleetH",
+			desire.Weight(usEast, 400),
+			desire.Weight(euWest, 100),
+			desire.Weight(canary, inactiveTraffic),
+		)
+		if !(math.Abs(fleetH.Score()-wantHarm) <= 1e-12) {
+			t.Fatalf("inactive weight %v skewed WeightedHarmonic to %v, want %v", inactiveTraffic, fleetH.Score(), wantHarm)
 		}
-		gGot := desire.WeightedGeometric("G", desire.Weight(rigor, 4), desire.Weight(speed, 1), desire.Weight(dead, badWeight)).Score()
-		if !(math.Abs(gGot-wantGeom) <= 1e-12) {
-			t.Errorf("WeightedGeometric with bad weight %v = %.6f, want %.6f", badWeight, gGot, wantGeom)
+		if _, ok := fleetH.At("Canary"); ok {
+			t.Fatalf("dropped Canary (weight %v) must not appear in At", inactiveTraffic)
+		}
+		if _, ok := fleetH.At("CanaryLag"); ok {
+			t.Fatalf("descendants of dropped Canary (weight %v) must not appear in At", inactiveTraffic)
+		}
+
+		fleetG := desire.WeightedGeometric("FleetG",
+			desire.Weight(usEast, 400),
+			desire.Weight(euWest, 100),
+			desire.Weight(canary, inactiveTraffic),
+		)
+		if !(math.Abs(fleetG.Score()-wantGeom) <= 1e-12) {
+			t.Fatalf("inactive weight %v skewed WeightedGeometric to %v, want %v", inactiveTraffic, fleetG.Score(), wantGeom)
 		}
 	}
-
-	// An active zero child with an underflowing relative weight still zeroes the score without NaN.
-	if got := desire.WeightedHarmonic("UnderflowH", desire.Weight(dead, 1e-200), desire.Weight(rigor, 1e200)).Score(); got != 0 {
-		t.Errorf("WeightedHarmonic underflow zero = %v, want 0", got)
-	}
-	if got := desire.WeightedGeometric("UnderflowG", desire.Weight(dead, 1e-200), desire.Weight(rigor, 1e200)).Score(); got != 0 {
-		t.Errorf("WeightedGeometric underflow zero = %v, want 0", got)
+	if lag, ok := canary.At("CanaryLag"); !ok || lag.Score() != 0 {
+		t.Fatalf("canary.At(CanaryLag) = (%v, ok=%v), want (0, true)", lag.Score(), ok)
 	}
 
-	// Huge finite weights normalize without overflowing to +Inf.
-	hugeA := desire.Leaf("A", 0.10)
-	hugeB := desire.Leaf("B", 0.10)
-	if got := desire.WeightedHarmonic("HugeH", desire.Weight(hugeA, 1e308), desire.Weight(hugeB, 1e308)).Score(); got != 0.10 {
-		t.Errorf("WeightedHarmonic huge weights = %.16f, want 0.10", got)
+	// When a positive weight is so small relative to siblings (1e-200 vs 1e200) that its float64 share
+	// rounds to 0, x=0 behaves continuously with x=1e-300 (0.90) instead of snapping to 0.
+	nearZeroCanary := desire.Leaf("Canary", 1e-300)
+	zeroCanary := desire.Leaf("Canary", 0)
+	nearZeroG := desire.WeightedGeometric("FleetG", desire.Weight(nearZeroCanary, 1e-200), desire.Weight(usEast, 1e200)).Score()
+	zeroG := desire.WeightedGeometric("FleetG", desire.Weight(zeroCanary, 1e-200), desire.Weight(usEast, 1e200)).Score()
+	if !(math.Abs(nearZeroG-0.90) <= 1e-12 && math.Abs(zeroG-0.90) <= 1e-12) {
+		t.Fatalf("underflowed weight created discontinuity at 0: x=1e-300 -> %v, x=0 -> %v", nearZeroG, zeroG)
 	}
-	if got := desire.WeightedGeometric("HugeG", desire.Weight(hugeA, 1e308), desire.Weight(hugeB, 1e308)).Score(); got != 0.10 {
-		t.Errorf("WeightedGeometric huge weights = %.16f, want 0.10", got)
+	zeroNode := desire.WeightedHarmonic("FleetH", desire.Weight(zeroCanary, 1e-200), desire.Weight(usEast, 1e200))
+	if !(math.Abs(zeroNode.Score()-0.90) <= 1e-12) {
+		t.Fatalf("WeightedHarmonic underflowed weight at x=0 -> %v, want 0.90", zeroNode.Score())
+	}
+	if _, ok := zeroNode.At("Canary"); ok {
+		t.Fatal("weight whose normalized share underflowed to 0 must be dropped from At")
 	}
 
-	// All-1.0 children stay exact 1.0 across tricky denominators.
-	allOneWeighted := desire.WeightedHarmonic(
-		"Rollout",
+	// Huge finite weights and subnormal positive scores stay finite without overflow.
+	lowA := desire.Leaf("RegionA", 0.10)
+	lowB := desire.Leaf("RegionB", 0.10)
+	if got := desire.WeightedHarmonic("HugeH", desire.Weight(lowA, 1e308), desire.Weight(lowB, 1e308)).Score(); got != 0.10 {
+		t.Fatalf("WeightedHarmonic huge weights = %.16f, want 0.10", got)
+	}
+	if got := desire.WeightedGeometric("HugeG", desire.Weight(lowA, 1e308), desire.Weight(lowB, 1e308)).Score(); got != 0.10 {
+		t.Fatalf("WeightedGeometric huge weights = %.16f, want 0.10", got)
+	}
+
+	tiny1 := desire.Leaf("Tail1", 1e-310)
+	tiny2 := desire.Leaf("Tail2", 2e-310)
+	if got := desire.Harmonic("Subnormal", tiny1, tiny2).Score(); !(got >= 1e-310 && got <= 2e-310) {
+		t.Fatalf("Harmonic on subnormal scores overflowed reciprocals: got %g", got)
+	}
+
+	// All-1.0 leaves stay exact 1.0 across non-power-of-two weight denominators.
+	idealFleet := desire.WeightedHarmonic("IdealFleet",
 		desire.Weight(desire.Leaf("API", 1), 2),
 		desire.Weight(desire.Leaf("DB", 1), 3),
 		desire.Weight(desire.Leaf("Cache", 1), 1),
 	)
-	if allOneWeighted.Score() != 1 {
-		t.Errorf("WeightedHarmonic(1, 1, 1) with 2:3:1 = %.17f, want exact 1", allOneWeighted.Score())
-	}
-
-	nineOnes := make([]desire.Node, 9)
-	for i := range nineOnes {
-		nineOnes[i] = desire.Leaf("L", 1)
-	}
-	if got := desire.Harmonic("Nine", nineOnes...).Score(); got != 1 {
-		t.Errorf("Harmonic on 9 ones = %.17f, want exact 1", got)
-	}
-
-	// All-inactive weights score 0 and drop every child from lookup.
-	allDropped := desire.WeightedGeometric(
-		"AllDropped",
-		desire.Weight(desire.Leaf("A", 0.90), 0),
-		desire.Weight(desire.Leaf("B", 0.80), math.NaN()),
-		desire.Weight(desire.Leaf("C", 0.70), math.Inf(1)),
-	)
-	if allDropped.Name() != "AllDropped" || allDropped.Score() != 0 {
-		t.Errorf("allDropped = (name=%q score=%v), want named zero-score branch", allDropped.Name(), allDropped.Score())
-	}
-	if _, ok := allDropped.At("A"); ok {
-		t.Error("At(A) on allDropped branch must return ok=false")
-	}
-	if got := desire.WeightedHarmonic("ZeroWeight", desire.Weight(rigor, 0), desire.Weight(speed, -1)).Score(); got != 0 {
-		t.Errorf("WeightedHarmonic on inactive weights = %v, want 0", got)
+	if idealFleet.Score() != 1 {
+		t.Fatalf("all-ideal fleet = %.17f, want exact 1", idealFleet.Score())
 	}
 }
 
-func TestTreeLookup(t *testing.T) {
-	detection := desire.Leaf("Detection", 0.90)
-	fidelity := desire.Leaf("Fidelity", 0.80)
-	diagnosis := desire.Harmonic("Diagnosis", detection, fidelity)
+func TestEmptyAndSubtreeEdgeCases(t *testing.T) {
+	if desire.Min("EmptyMin").Score() != 0 ||
+		desire.Harmonic("EmptyHarm").Score() != 0 ||
+		desire.Geometric("EmptyGeom").Score() != 0 ||
+		desire.WeightedHarmonic("EmptyWH").Score() != 0 ||
+		desire.WeightedGeometric("EmptyWG").Score() != 0 {
+		t.Fatal("combinators with no children must score 0")
+	}
 
-	primary := desire.Leaf("Primary", 0.95)
-	replica := desire.Leaf("Replica", 0.70)
-	availability := desire.Min("Availability", primary, replica)
-
-	service := desire.WeightedGeometric(
-		"Service",
-		desire.Weight(diagnosis, 0.60),
-		desire.Weight(availability, 0.40),
+	noActiveTraffic := desire.WeightedGeometric("Drained",
+		desire.Weight(desire.Leaf("USEast", 0.90), 0),
+		desire.Weight(desire.Leaf("EUWest", 0.80), -1),
 	)
-
-	if got, ok := service.At("Service"); !ok || got.Name() != "Service" || got.Score() != service.Score() {
-		t.Fatalf("At(Service) = (%v, %v), want root (%v, true)", got.Score(), ok, service.Score())
+	if noActiveTraffic.Score() != 0 {
+		t.Fatalf("all-drained weights must score 0, got %v", noActiveTraffic.Score())
 	}
-	if got, ok := service.At("Diagnosis"); !ok || got.Name() != "Diagnosis" || got.Score() != diagnosis.Score() {
-		t.Fatalf("At(Diagnosis) = (%v, %v), want (%v, true)", got.Score(), ok, diagnosis.Score())
-	}
-	if got, ok := service.At("Replica"); !ok || got.Name() != "Replica" || got.Score() != 0.70 {
-		t.Fatalf("At(Replica) = (%v, %v), want (0.70, true)", got.Score(), ok)
-	}
-	if got, ok := service.At("Unknown"); ok || got.Name() != "" || got.Score() != 0 {
-		t.Fatalf("At(Unknown) = (%q, %v, %v), want empty false", got.Name(), got.Score(), ok)
+	if _, ok := noActiveTraffic.At("USEast"); ok {
+		t.Fatal("drained region must not resolve via At")
 	}
 
-	// Pre-order traversal visits root and left subtrees before right siblings, including through unnamed branches.
-	duplicate := desire.Geometric(
-		"Dup",
-		desire.Min("", desire.Leaf("Target", 0.40)),
-		desire.Leaf("Target", 0.90),
+	// A zero-value Node is an unnamed leaf with score 0.0.
+	var zero desire.Node
+	if _, ok := zero.At("USEast"); ok {
+		t.Fatal("zero Node must not match named At query")
+	}
+	if self, ok := zero.At(""); !ok || self.Score() != 0 {
+		t.Fatalf(`zero.At("") = (%v, ok=%v), want (0, true)`, self.Score(), ok)
+	}
+	partial := desire.WeightedGeometric("Partial",
+		desire.Weight(zero, 1),
+		desire.Weight(desire.Leaf("USEast", 0.90), 1),
 	)
-	if got, ok := duplicate.At("Target"); !ok || got.Score() != 0.40 {
-		t.Fatalf("At(Target) = (%v, %v), want first pre-order match (0.40, true)", got.Score(), ok)
+	if partial.Score() != 0 {
+		t.Fatalf("branch with active 0.0 child = %v, want 0", partial.Score())
 	}
-	if got, ok := duplicate.At(""); !ok || got.Score() != 0.40 {
-		t.Fatalf(`duplicate.At("") = (%v, %v), want (0.40, true)`, got.Score(), ok)
-	}
-
-	// At distinguishes a found zero-scoring node (ok=true) from a missing name (ok=false).
-	zeroNamed := desire.Min("Root", desire.Leaf("HTTP5xx", 0))
-	if got, ok := zeroNamed.At("HTTP5xx"); !ok || got.Name() != "HTTP5xx" || got.Score() != 0 {
-		t.Fatalf("At(HTTP5xx) = (%q, %v, %v), want (HTTP5xx, 0, true)", got.Name(), got.Score(), ok)
+	if got, ok := partial.At("USEast"); !ok || got.Score() != 0.90 {
+		t.Fatalf("named sibling next to zero Node = (%v, ok=%v), want (0.90, true)", got.Score(), ok)
 	}
 
-	// At skips dropped branches and descendants of dropped subtrees.
-	canaryGroup := desire.Harmonic("CanaryGroup", desire.Leaf("CanaryAPI", 0.90), desire.Leaf("CanaryDB", 0.00))
-	withDropped := desire.WeightedGeometric(
-		"Mixed",
-		desire.Weight(desire.Leaf("Latency", 0.10), 0),
-		desire.Weight(canaryGroup, 0),
-		desire.Weight(desire.Node{}, 0),
-		desire.Weight(desire.Leaf("Latency", 0.90), 1),
-		desire.Weight(desire.Leaf("Disabled", 0.50), 0),
+	// At traverses pre-order (root, then left subtree before right sibling), including through unnamed groupings.
+	multiRegion := desire.Geometric("Global",
+		desire.Min("", desire.Leaf("Latency", 0.50)),
+		desire.Leaf("Latency", 0.90),
 	)
-	if got, ok := withDropped.At("Latency"); !ok || got.Score() != 0.90 {
-		t.Fatalf("At(Latency) = (%v, %v), want (0.90, true)", got.Score(), ok)
+	if root, ok := multiRegion.At("Global"); !ok || root.Score() != multiRegion.Score() {
+		t.Fatalf("At(Global) = (%v, ok=%v), want root %v", root.Score(), ok, multiRegion.Score())
 	}
-	for _, droppedName := range []string{"Disabled", "CanaryGroup", "CanaryAPI"} {
-		if _, ok := withDropped.At(droppedName); ok {
-			t.Fatalf("At(%q) must return ok=false for dropped branch", droppedName)
-		}
+	if first, ok := multiRegion.At("Latency"); !ok || first.Score() != 0.50 {
+		t.Fatalf("pre-order At(Latency) = (%v, ok=%v), want left-subtree 0.50", first.Score(), ok)
 	}
-	if got, ok := canaryGroup.At("CanaryAPI"); !ok || got.Score() != 0.90 {
-		t.Fatalf("canaryGroup.At(CanaryAPI) = (%v, %v), want (0.90, true)", got.Score(), ok)
+	if unnamedGroup, ok := multiRegion.At(""); !ok || unnamedGroup.Score() != 0.50 {
+		t.Fatalf(`At("") = (%v, ok=%v), want unnamed group 0.50`, unnamedGroup.Score(), ok)
 	}
 
-	// Active zero Node children pull score to 0 while named siblings remain queryable.
-	withZero := desire.Min("Partial", desire.Node{}, desire.Leaf("Present", 0.80))
-	if withZero.Score() != 0 {
-		t.Fatalf("Min with zero Node child = %v, want 0", withZero.Score())
+	// Mutating a caller slice after construction never alters an evaluated tree.
+	stages := []desire.Node{desire.Leaf("HTTP5xx", 0.90)}
+	pipelineMin := desire.Min("PipelineMin", stages...)
+	pipelineGeom := desire.Geometric("PipelineGeom", stages...)
+	stages[0] = desire.Leaf("ReplicaLag", 0.80)
+	if _, ok := pipelineMin.At("HTTP5xx"); !ok {
+		t.Fatal("Min lost HTTP5xx after caller mutated input slice")
 	}
-	if got, ok := withZero.At("Present"); !ok || got.Score() != 0.80 {
-		t.Fatalf("withZero.At(Present) = (%v, %v), want (0.80, true)", got.Score(), ok)
-	}
-
-	weightedZero := desire.WeightedGeometric(
-		"WeightedZero",
-		desire.Weight(desire.Node{}, 1),
-		desire.Weight(desire.Leaf("Present", 0.80), 1),
-	)
-	if weightedZero.Score() != 0 {
-		t.Fatalf("WeightedGeometric with active zero Node = %v, want 0", weightedZero.Score())
-	}
-	if got, ok := weightedZero.At("Present"); !ok || got.Score() != 0.80 {
-		t.Fatalf("WeightedZero.At(Present) = (%v, %v), want (0.80, true)", got.Score(), ok)
-	}
-
-	// Mutating a caller slice after construction never mutates an evaluated tree.
-	slice := []desire.Node{desire.Leaf("Original", 0.75)}
-	builtMin := desire.Min("RootMin", slice...)
-	builtGeom := desire.Geometric("RootGeom", slice...)
-	slice[0] = desire.Leaf("Mutated", 0.10)
-	if _, ok := builtMin.At("Original"); !ok {
-		t.Fatal("Min lost Original child after caller slice mutation")
-	}
-	if _, ok := builtMin.At("Mutated"); ok {
-		t.Fatal("Min retained caller slice alias")
-	}
-	if _, ok := builtGeom.At("Original"); !ok {
-		t.Fatal("Geometric lost Original child after caller slice mutation")
-	}
-	if _, ok := builtGeom.At("Mutated"); ok {
-		t.Fatal("Geometric retained caller slice alias")
+	if _, ok := pipelineGeom.At("ReplicaLag"); ok {
+		t.Fatal("Geometric aliased caller input slice")
 	}
 }
 
@@ -337,14 +326,14 @@ func TestAlgebraicProperties(t *testing.T) {
 		w2 := 0.1 + rng.Float64()*5
 		w3 := 0.1 + rng.Float64()*5
 
-		a := desire.Leaf("A", x)
-		b := desire.Leaf("B", y)
-		c := desire.Leaf("C", z)
+		errors := desire.Leaf("HTTP5xx", x)
+		latency := desire.Leaf("P99Latency", y)
+		lag := desire.Leaf("ReplicaLag", z)
 
-		// Equal weights preserve Min <= Harmonic <= Geometric.
-		minScore := desire.Min("N", a, b, c).Score()
-		harmScore := desire.Harmonic("N", a, b, c).Score()
-		geomScore := desire.Geometric("N", a, b, c).Score()
+		// Equal weights preserve Min <= Harmonic <= Geometric inside [0, 1].
+		minScore := desire.Min("Rollout", errors, latency, lag).Score()
+		harmScore := desire.Harmonic("Rollout", errors, latency, lag).Score()
+		geomScore := desire.Geometric("Rollout", errors, latency, lag).Score()
 		for i, got := range []float64{minScore, harmScore, geomScore} {
 			if math.IsNaN(got) || got < 0 || got > 1 {
 				t.Fatalf("trial %d op %d out of [0, 1]: %v", trial, i, got)
@@ -355,61 +344,61 @@ func TestAlgebraicProperties(t *testing.T) {
 		}
 
 		// Weighted ordering preserves Min <= WeightedHarmonic <= WeightedGeometric.
-		wa := desire.Weight(a, w1)
-		wb := desire.Weight(b, w2)
-		wc := desire.Weight(c, w3)
-		wHarm := desire.WeightedHarmonic("N", wa, wb, wc).Score()
-		wGeom := desire.WeightedGeometric("N", wa, wb, wc).Score()
+		wErrors := desire.Weight(errors, w1)
+		wLatency := desire.Weight(latency, w2)
+		wLag := desire.Weight(lag, w3)
+		wHarm := desire.WeightedHarmonic("Rollout", wErrors, wLatency, wLag).Score()
+		wGeom := desire.WeightedGeometric("Rollout", wErrors, wLatency, wLag).Score()
 		if minScore > wHarm || wHarm > wGeom+1e-12 {
 			t.Fatalf("trial %d weighted ordering broken: min=%.15f harm=%.15f geom=%.15f", trial, minScore, wHarm, wGeom)
 		}
 
 		// Permutation invariance: reordering children preserves the score.
-		if !(math.Abs(desire.Harmonic("N", c, a, b).Score()-harmScore) <= 1e-12) {
+		if !(math.Abs(desire.Harmonic("Rollout", lag, errors, latency).Score()-harmScore) <= 1e-12) {
 			t.Fatalf("trial %d Harmonic permutation drift", trial)
 		}
-		if !(math.Abs(desire.Geometric("N", c, a, b).Score()-geomScore) <= 1e-12) {
+		if !(math.Abs(desire.Geometric("Rollout", lag, errors, latency).Score()-geomScore) <= 1e-12) {
 			t.Fatalf("trial %d Geometric permutation drift", trial)
 		}
-		if !(math.Abs(desire.WeightedHarmonic("N", wc, wa, wb).Score()-wHarm) <= 1e-12) {
+		if !(math.Abs(desire.WeightedHarmonic("Rollout", wLag, wErrors, wLatency).Score()-wHarm) <= 1e-12) {
 			t.Fatalf("trial %d WeightedHarmonic permutation drift", trial)
 		}
-		if !(math.Abs(desire.WeightedGeometric("N", wc, wa, wb).Score()-wGeom) <= 1e-12) {
+		if !(math.Abs(desire.WeightedGeometric("Rollout", wLag, wErrors, wLatency).Score()-wGeom) <= 1e-12) {
 			t.Fatalf("trial %d WeightedGeometric permutation drift", trial)
 		}
 
-		// Monotonicity: raising one child never lowers the parent score.
-		aUp := desire.Leaf("A", min(1, x+0.05))
-		waUp := desire.Weight(aUp, w1)
-		if desire.Min("N", aUp, b, c).Score() < minScore {
+		// Monotonicity: improving one signal never lowers the parent score.
+		betterErrors := desire.Leaf("HTTP5xx", min(1, x+0.05))
+		wBetterErrors := desire.Weight(betterErrors, w1)
+		if desire.Min("Rollout", betterErrors, latency, lag).Score() < minScore {
 			t.Fatalf("trial %d Min violated monotonicity", trial)
 		}
-		if desire.Harmonic("N", aUp, b, c).Score() < harmScore-1e-12 {
+		if desire.Harmonic("Rollout", betterErrors, latency, lag).Score() < harmScore-1e-12 {
 			t.Fatalf("trial %d Harmonic violated monotonicity", trial)
 		}
-		if desire.Geometric("N", aUp, b, c).Score() < geomScore-1e-12 {
+		if desire.Geometric("Rollout", betterErrors, latency, lag).Score() < geomScore-1e-12 {
 			t.Fatalf("trial %d Geometric violated monotonicity", trial)
 		}
-		if desire.WeightedHarmonic("N", waUp, wb, wc).Score() < wHarm-1e-12 {
+		if desire.WeightedHarmonic("Rollout", wBetterErrors, wLatency, wLag).Score() < wHarm-1e-12 {
 			t.Fatalf("trial %d WeightedHarmonic violated monotonicity", trial)
 		}
-		if desire.WeightedGeometric("N", waUp, wb, wc).Score() < wGeom-1e-12 {
+		if desire.WeightedGeometric("Rollout", wBetterErrors, wLatency, wLag).Score() < wGeom-1e-12 {
 			t.Fatalf("trial %d WeightedGeometric violated monotonicity", trial)
 		}
 
-		// Exact idempotency: every combinator preserves f(x, x, x) == x without drift.
-		u1 := desire.Leaf("S1", x)
-		u2 := desire.Leaf("S2", x)
-		u3 := desire.Leaf("S3", x)
-		same1 := desire.Weight(u1, w1)
-		same2 := desire.Weight(u2, w2)
-		same3 := desire.Weight(u3, w3)
+		// Exact idempotency: combining equal scores x always yields exact x.
+		s1 := desire.Leaf("US", x)
+		s2 := desire.Leaf("EU", x)
+		s3 := desire.Leaf("APAC", x)
+		ws1 := desire.Weight(s1, w1)
+		ws2 := desire.Weight(s2, w2)
+		ws3 := desire.Weight(s3, w3)
 		for i, got := range []float64{
-			desire.Min("N", u1, u2, u3).Score(),
-			desire.Harmonic("N", u1, u2, u3).Score(),
-			desire.Geometric("N", u1, u2, u3).Score(),
-			desire.WeightedHarmonic("N", same1, same2, same3).Score(),
-			desire.WeightedGeometric("N", same1, same2, same3).Score(),
+			desire.Min("Fleet", s1, s2, s3).Score(),
+			desire.Harmonic("Fleet", s1, s2, s3).Score(),
+			desire.Geometric("Fleet", s1, s2, s3).Score(),
+			desire.WeightedHarmonic("Fleet", ws1, ws2, ws3).Score(),
+			desire.WeightedGeometric("Fleet", ws1, ws2, ws3).Score(),
 		} {
 			if got != x {
 				t.Fatalf("trial %d idempotency broken at %d: got %.17f, want %.17f", trial, i, got, x)

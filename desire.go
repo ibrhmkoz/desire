@@ -134,6 +134,9 @@ func normalizeWeights(children []Weighted) ([]term, []Node) {
 			continue
 		}
 		weight := (child.Weight / maxWeight) / scaledTotal
+		if weight == 0 {
+			continue
+		}
 		terms = append(terms, term{score: child.Node.Score(), weight: weight})
 		active = append(active, child.Node)
 	}
@@ -168,9 +171,6 @@ func harmonicTerms(terms []term) float64 {
 
 func geometricTerms(terms []term) float64 {
 	lo, hi := scoreBounds(terms)
-	if lo == 0 {
-		return 0
-	}
 	var logSum float64
 	for _, t := range terms {
 		logSum += t.weight * math.Log(t.score)
@@ -183,8 +183,8 @@ func branch(name string, score float64, children []Node) Node {
 }
 
 func clamp01(score float64) float64 {
-	if math.IsNaN(score) || score <= 0 {
+	if math.IsNaN(score) {
 		return 0
 	}
-	return min(score, 1)
+	return min(1, max(0, score))
 }
