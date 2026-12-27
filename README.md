@@ -31,7 +31,9 @@ d := desire.WeightedGeometric("D",
 )
 
 fmt.Printf("overall: %.4f\n", d.Score())
-fmt.Printf("quality: %.4f\n", d.At("Quality").Score())
+if q, ok := d.At("Quality"); ok {
+    fmt.Printf("quality: %.4f\n", q.Score())
+}
 ```
 
 ```text

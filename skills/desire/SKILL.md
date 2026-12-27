@@ -60,7 +60,7 @@ Every metric invites gaming (Goodhart's law). Write tests that try to break your
    - Skipping hard cases to look fast.
    - Relabeling failures as timeouts or unknowns.
    - Trading a big quality drop for a small speed gain.
-   Assert that the cheated run scores strictly lower (`Evaluate(honest).Score() > Evaluate(cheated).Score()`), and inspect affected subtrees with `At(name).Score()`.
+   Assert that the cheated run scores strictly lower (`Evaluate(honest).Score() > Evaluate(cheated).Score()`), and inspect affected subtrees with `At(name)`.
 2. **Golden pairs.** Write 10–20 `(better, worse)` pairs where human judgment is certain. Assert `Evaluate(better).Score() > Evaluate(worse).Score()`.
 3. **Boundaries and jitter.** Test `0`, `NaN`, `Inf`, negative inputs, exact red-line thresholds, and small measurement noise (e.g. 1% timing jitter).
 

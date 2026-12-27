@@ -10,8 +10,14 @@ import (
 
 func TestLeafAndZeroValue(t *testing.T) {
 	var zero desire.Node
-	if !zero.IsZero() || zero.Score() != 0 || zero.Name() != "" || !zero.At("Speed").IsZero() {
-		t.Fatalf("zero Node must return empty values, got isZero=%v score=%v name=%q", zero.IsZero(), zero.Score(), zero.Name())
+	if zero.Score() != 0 || zero.Name() != "" {
+		t.Fatalf("zero Node must return empty values, got score=%v name=%q", zero.Score(), zero.Name())
+	}
+	if _, ok := zero.At("Speed"); ok {
+		t.Fatal("zero.At(Speed) must return ok=false")
+	}
+	if got, ok := zero.At(""); !ok || got.Score() != 0 {
+		t.Fatalf(`zero.At("") = (%v, %v), want (0, true)`, got.Score(), ok)
 	}
 
 	cases := []struct {
@@ -30,14 +36,22 @@ func TestLeafAndZeroValue(t *testing.T) {
 	}
 	for _, tc := range cases {
 		leaf := desire.Leaf("Speed", tc.raw)
-		if leaf.IsZero() || leaf.Score() != tc.want || math.Signbit(leaf.Score()) {
-			t.Errorf("Leaf(%v): isZero=%v score=%v (signbit=%v), want %v", tc.raw, leaf.IsZero(), leaf.Score(), math.Signbit(leaf.Score()), tc.want)
+		if leaf.Name() != "Speed" || leaf.Score() != tc.want || math.Signbit(leaf.Score()) {
+			t.Errorf("Leaf(%v): name=%q score=%v (signbit=%v), want %v", tc.raw, leaf.Name(), leaf.Score(), math.Signbit(leaf.Score()), tc.want)
 		}
 	}
 
 	speed := desire.Leaf("Speed", 0.5)
-	if speed.Name() != "Speed" || speed.At("Speed").Score() != 0.5 || !speed.At("Missing").IsZero() {
-		t.Fatalf("unexpected leaf lookup on %q (score=%v)", speed.Name(), speed.Score())
+	if got, ok := speed.At("Speed"); !ok || got.Score() != 0.5 {
+		t.Fatalf("speed.At(Speed) = (%v, %v), want (0.5, true)", got.Score(), ok)
+	}
+	if got, ok := speed.At("Missing"); ok || got.Name() != "" || got.Score() != 0 {
+		t.Fatalf("speed.At(Missing) = (%q, %v, %v), want empty false", got.Name(), got.Score(), ok)
+	}
+
+	unnamed := desire.Leaf("", 0.8)
+	if got, ok := unnamed.At(""); !ok || got.Score() != 0.8 {
+		t.Fatalf(`unnamed.At("") = (%v, %v), want (0.8, true)`, got.Score(), ok)
 	}
 }
 
@@ -49,13 +63,13 @@ func TestCombinators(t *testing.T) {
 	harmNode := desire.Harmonic("Harmonic", high, low)
 	geomNode := desire.Geometric("Geometric", high, low)
 
-	if math.Abs(minNode.Score()-0.40) > 1e-12 {
+	if !(math.Abs(minNode.Score()-0.40) <= 1e-12) {
 		t.Errorf("Min = %.6f, want 0.40", minNode.Score())
 	}
-	if math.Abs(harmNode.Score()-2*0.90*0.40/1.30) > 1e-12 {
+	if !(math.Abs(harmNode.Score()-2*0.90*0.40/1.30) <= 1e-12) {
 		t.Errorf("Harmonic = %.6f, want %.6f", harmNode.Score(), 2*0.90*0.40/1.30)
 	}
-	if math.Abs(geomNode.Score()-0.60) > 1e-12 {
+	if !(math.Abs(geomNode.Score()-0.60) <= 1e-12) {
 		t.Errorf("Geometric = %.6f, want 0.60", geomNode.Score())
 	}
 
@@ -77,10 +91,10 @@ func TestCombinators(t *testing.T) {
 		t.Error("WeightedGeometric must score 0 when an active child is 0")
 	}
 
-	// Empty inputs create non-zero named branches that score 0.
+	// Empty inputs create named branches that score 0.
 	emptyMin := desire.Min("Empty")
-	if emptyMin.IsZero() || emptyMin.Name() != "Empty" || emptyMin.Score() != 0 {
-		t.Errorf("Min on empty children: isZero=%v name=%q score=%v", emptyMin.IsZero(), emptyMin.Name(), emptyMin.Score())
+	if emptyMin.Name() != "Empty" || emptyMin.Score() != 0 {
+		t.Errorf("Min on empty children: name=%q score=%v", emptyMin.Name(), emptyMin.Score())
 	}
 	if desire.Harmonic("Empty").Score() != 0 {
 		t.Error("Harmonic on empty children must score 0")
@@ -192,11 +206,11 @@ func TestWeightedCombinators(t *testing.T) {
 		desire.Weight(desire.Leaf("B", 0.80), math.NaN()),
 		desire.Weight(desire.Leaf("C", 0.70), math.Inf(1)),
 	)
-	if allDropped.IsZero() || allDropped.Name() != "AllDropped" || allDropped.Score() != 0 {
-		t.Errorf("allDropped = (isZero=%v name=%q score=%v), want named zero-score branch", allDropped.IsZero(), allDropped.Name(), allDropped.Score())
+	if allDropped.Name() != "AllDropped" || allDropped.Score() != 0 {
+		t.Errorf("allDropped = (name=%q score=%v), want named zero-score branch", allDropped.Name(), allDropped.Score())
 	}
-	if !allDropped.At("A").IsZero() {
-		t.Error("At(A) on allDropped branch must return zero Node")
+	if _, ok := allDropped.At("A"); ok {
+		t.Error("At(A) on allDropped branch must return ok=false")
 	}
 	if got := desire.WeightedHarmonic("ZeroWeight", desire.Weight(rigor, 0), desire.Weight(speed, -1)).Score(); got != 0 {
 		t.Errorf("WeightedHarmonic on inactive weights = %v, want 0", got)
@@ -218,27 +232,36 @@ func TestTreeLookup(t *testing.T) {
 		desire.Weight(availability, 0.40),
 	)
 
-	if got := service.At("Service"); got.IsZero() || got.Score() != service.Score() {
-		t.Fatalf("At(Service) = %v, want root %v", got.Score(), service.Score())
+	if got, ok := service.At("Service"); !ok || got.Name() != "Service" || got.Score() != service.Score() {
+		t.Fatalf("At(Service) = (%v, %v), want root (%v, true)", got.Score(), ok, service.Score())
 	}
-	if got := service.At("Diagnosis"); got.IsZero() || got.Score() != diagnosis.Score() {
-		t.Fatalf("At(Diagnosis) = %v, want %v", got.Score(), diagnosis.Score())
+	if got, ok := service.At("Diagnosis"); !ok || got.Name() != "Diagnosis" || got.Score() != diagnosis.Score() {
+		t.Fatalf("At(Diagnosis) = (%v, %v), want (%v, true)", got.Score(), ok, diagnosis.Score())
 	}
-	if got := service.At("Replica"); got.IsZero() || got.Score() != 0.70 {
-		t.Fatalf("At(Replica) = %v, want 0.70", got.Score())
+	if got, ok := service.At("Replica"); !ok || got.Name() != "Replica" || got.Score() != 0.70 {
+		t.Fatalf("At(Replica) = (%v, %v), want (0.70, true)", got.Score(), ok)
 	}
-	if !service.At("Unknown").IsZero() {
-		t.Fatal("At(Unknown) must return zero Node")
+	if got, ok := service.At("Unknown"); ok || got.Name() != "" || got.Score() != 0 {
+		t.Fatalf("At(Unknown) = (%q, %v, %v), want empty false", got.Name(), got.Score(), ok)
 	}
 
-	// Pre-order traversal visits root and left subtrees before right siblings.
+	// Pre-order traversal visits root and left subtrees before right siblings, including through unnamed branches.
 	duplicate := desire.Geometric(
 		"Dup",
-		desire.Min("Group", desire.Leaf("Target", 0.40)),
+		desire.Min("", desire.Leaf("Target", 0.40)),
 		desire.Leaf("Target", 0.90),
 	)
-	if got := duplicate.At("Target"); got.IsZero() || got.Score() != 0.40 {
-		t.Fatalf("At(Target) = (isZero=%v score=%v), want first pre-order match 0.40", got.IsZero(), got.Score())
+	if got, ok := duplicate.At("Target"); !ok || got.Score() != 0.40 {
+		t.Fatalf("At(Target) = (%v, %v), want first pre-order match (0.40, true)", got.Score(), ok)
+	}
+	if got, ok := duplicate.At(""); !ok || got.Score() != 0.40 {
+		t.Fatalf(`duplicate.At("") = (%v, %v), want (0.40, true)`, got.Score(), ok)
+	}
+
+	// At distinguishes a found zero-scoring node (ok=true) from a missing name (ok=false).
+	zeroNamed := desire.Min("Root", desire.Leaf("HTTP5xx", 0))
+	if got, ok := zeroNamed.At("HTTP5xx"); !ok || got.Name() != "HTTP5xx" || got.Score() != 0 {
+		t.Fatalf("At(HTTP5xx) = (%q, %v, %v), want (HTTP5xx, 0, true)", got.Name(), got.Score(), ok)
 	}
 
 	// At skips dropped branches and descendants of dropped subtrees.
@@ -251,24 +274,25 @@ func TestTreeLookup(t *testing.T) {
 		desire.Weight(desire.Leaf("Latency", 0.90), 1),
 		desire.Weight(desire.Leaf("Disabled", 0.50), 0),
 	)
-	if got := withDropped.At("Latency"); got.IsZero() || got.Score() != 0.90 {
-		t.Fatalf("At(Latency) = (isZero=%v score=%v), want active 0.90", got.IsZero(), got.Score())
+	if got, ok := withDropped.At("Latency"); !ok || got.Score() != 0.90 {
+		t.Fatalf("At(Latency) = (%v, %v), want (0.90, true)", got.Score(), ok)
 	}
-	if !withDropped.At("Disabled").IsZero() || !withDropped.At("CanaryGroup").IsZero() || !withDropped.At("CanaryAPI").IsZero() {
-		t.Fatal("At must skip dropped leaves and dropped subtrees")
+	for _, droppedName := range []string{"Disabled", "CanaryGroup", "CanaryAPI"} {
+		if _, ok := withDropped.At(droppedName); ok {
+			t.Fatalf("At(%q) must return ok=false for dropped branch", droppedName)
+		}
 	}
-	// Dropping canaryGroup in parent does not mutate canaryGroup itself.
-	if got := canaryGroup.At("CanaryAPI"); got.IsZero() || got.Score() != 0.90 {
-		t.Fatalf("canaryGroup.At(CanaryAPI) = %v, want 0.90", got.Score())
+	if got, ok := canaryGroup.At("CanaryAPI"); !ok || got.Score() != 0.90 {
+		t.Fatalf("canaryGroup.At(CanaryAPI) = (%v, %v), want (0.90, true)", got.Score(), ok)
 	}
 
-	// Active zero Node children pull score to 0 and are skipped by At("") in favor of real unnamed nodes.
-	withZero := desire.Min("Partial", desire.Node{}, desire.Leaf("", 0.80))
+	// Active zero Node children pull score to 0 while named siblings remain queryable.
+	withZero := desire.Min("Partial", desire.Node{}, desire.Leaf("Present", 0.80))
 	if withZero.Score() != 0 {
 		t.Fatalf("Min with zero Node child = %v, want 0", withZero.Score())
 	}
-	if found := withZero.At(""); found.IsZero() || found.Score() != 0.80 {
-		t.Fatalf(`At("") = (isZero=%v score=%v), want real unnamed leaf 0.80`, found.IsZero(), found.Score())
+	if got, ok := withZero.At("Present"); !ok || got.Score() != 0.80 {
+		t.Fatalf("withZero.At(Present) = (%v, %v), want (0.80, true)", got.Score(), ok)
 	}
 
 	weightedZero := desire.WeightedGeometric(
@@ -279,11 +303,26 @@ func TestTreeLookup(t *testing.T) {
 	if weightedZero.Score() != 0 {
 		t.Fatalf("WeightedGeometric with active zero Node = %v, want 0", weightedZero.Score())
 	}
-	if !weightedZero.At("").IsZero() {
-		t.Fatal(`WeightedZero.At("") must not match zero Node child`)
+	if got, ok := weightedZero.At("Present"); !ok || got.Score() != 0.80 {
+		t.Fatalf("WeightedZero.At(Present) = (%v, %v), want (0.80, true)", got.Score(), ok)
 	}
-	if got := weightedZero.At("Present"); got.IsZero() || got.Score() != 0.80 {
-		t.Fatalf("WeightedZero.At(Present) = %v, want 0.80", got.Score())
+
+	// Mutating a caller slice after construction never mutates an evaluated tree.
+	slice := []desire.Node{desire.Leaf("Original", 0.75)}
+	builtMin := desire.Min("RootMin", slice...)
+	builtGeom := desire.Geometric("RootGeom", slice...)
+	slice[0] = desire.Leaf("Mutated", 0.10)
+	if _, ok := builtMin.At("Original"); !ok {
+		t.Fatal("Min lost Original child after caller slice mutation")
+	}
+	if _, ok := builtMin.At("Mutated"); ok {
+		t.Fatal("Min retained caller slice alias")
+	}
+	if _, ok := builtGeom.At("Original"); !ok {
+		t.Fatal("Geometric lost Original child after caller slice mutation")
+	}
+	if _, ok := builtGeom.At("Mutated"); ok {
+		t.Fatal("Geometric retained caller slice alias")
 	}
 }
 
@@ -326,16 +365,16 @@ func TestAlgebraicProperties(t *testing.T) {
 		}
 
 		// Permutation invariance: reordering children preserves the score.
-		if math.Abs(desire.Harmonic("N", c, a, b).Score()-harmScore) > 1e-12 {
+		if !(math.Abs(desire.Harmonic("N", c, a, b).Score()-harmScore) <= 1e-12) {
 			t.Fatalf("trial %d Harmonic permutation drift", trial)
 		}
-		if math.Abs(desire.Geometric("N", c, a, b).Score()-geomScore) > 1e-12 {
+		if !(math.Abs(desire.Geometric("N", c, a, b).Score()-geomScore) <= 1e-12) {
 			t.Fatalf("trial %d Geometric permutation drift", trial)
 		}
-		if math.Abs(desire.WeightedHarmonic("N", wc, wa, wb).Score()-wHarm) > 1e-12 {
+		if !(math.Abs(desire.WeightedHarmonic("N", wc, wa, wb).Score()-wHarm) <= 1e-12) {
 			t.Fatalf("trial %d WeightedHarmonic permutation drift", trial)
 		}
-		if math.Abs(desire.WeightedGeometric("N", wc, wa, wb).Score()-wGeom) > 1e-12 {
+		if !(math.Abs(desire.WeightedGeometric("N", wc, wa, wb).Score()-wGeom) <= 1e-12) {
 			t.Fatalf("trial %d WeightedGeometric permutation drift", trial)
 		}
 

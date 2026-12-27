@@ -1,6 +1,9 @@
 package desire
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // Weighted pairs a child node with its relative weight at a weighted combinator.
 type Weighted struct {
@@ -15,49 +18,38 @@ func Weight(node Node, weight float64) Weighted {
 
 // Node is an evaluated [0, 1] desirability node in a score tree. The zero value scores 0.
 type Node struct {
-	_ [0]func() // prevent accidental pointer comparison via ==
-	e *entry
-}
-
-type entry struct {
 	name     string
 	score    float64
-	children []*entry
+	children []Node
 }
 
-// IsZero reports whether n is the zero Node (missing or uninitialized).
-func (n Node) IsZero() bool {
-	return n.e == nil
-}
-
-// Name returns the node's name, or "" for the zero Node.
+// Name returns the node's name, or "" if unnamed.
 func (n Node) Name() string {
-	if n.e == nil {
-		return ""
-	}
-	return n.e.name
+	return n.name
 }
 
-// Score returns the node's evaluated [0, 1] score, or 0 for the zero Node.
+// Score returns the node's evaluated [0, 1] score.
 func (n Node) Score() float64 {
-	if n.e == nil {
-		return 0
-	}
-	return n.e.score
+	return n.score
 }
 
 // At finds the first active node with the given name in pre-order traversal (root first).
-// Dropped branches and zero Node children are skipped. Returns the zero Node if not found.
-func (n Node) At(name string) Node {
-	if n.e == nil {
-		return Node{}
+// Dropped branches are skipped.
+func (n Node) At(name string) (Node, bool) {
+	if n.name == name {
+		return n, true
 	}
-	return Node{e: n.e.find(name)}
+	for _, child := range n.children {
+		if found, ok := child.At(name); ok {
+			return found, true
+		}
+	}
+	return Node{}, false
 }
 
 // Leaf constructs an atomic [0, 1] node, clamping out-of-range scores and mapping NaN to 0.
 func Leaf(name string, score float64) Node {
-	return Node{e: &entry{name: name, score: clamp01(score)}}
+	return Node{name: name, score: clamp01(score)}
 }
 
 // Min selects the weakest child with zero compensation.
@@ -69,7 +61,7 @@ func Min(name string, children ...Node) Node {
 	for _, child := range children[1:] {
 		lowest = min(lowest, child.Score())
 	}
-	return branch(name, lowest, activeNodes(children))
+	return branch(name, lowest, slices.Clone(children))
 }
 
 // Harmonic computes the equal-weight harmonic mean for bottleneck pairs.
@@ -108,7 +100,7 @@ func combineEqual(name string, children []Node, reduce func([]term) float64) Nod
 	for i, child := range children {
 		terms[i] = term{score: child.Score(), weight: weight}
 	}
-	return branch(name, reduce(terms), activeNodes(children))
+	return branch(name, reduce(terms), slices.Clone(children))
 }
 
 func combineWeighted(name string, children []Weighted, reduce func([]term) float64) Node {
@@ -119,7 +111,7 @@ func combineWeighted(name string, children []Weighted, reduce func([]term) float
 	return branch(name, reduce(terms), active)
 }
 
-func normalizeWeights(children []Weighted) ([]term, []*entry) {
+func normalizeWeights(children []Weighted) ([]term, []Node) {
 	var maxWeight float64
 	for _, child := range children {
 		if isActiveWeight(child.Weight) {
@@ -136,32 +128,20 @@ func normalizeWeights(children []Weighted) ([]term, []*entry) {
 	}
 
 	var terms []term
-	var active []*entry
+	var active []Node
 	for _, child := range children {
 		if !isActiveWeight(child.Weight) {
 			continue
 		}
 		weight := (child.Weight / maxWeight) / scaledTotal
 		terms = append(terms, term{score: child.Node.Score(), weight: weight})
-		if child.Node.e != nil {
-			active = append(active, child.Node.e)
-		}
+		active = append(active, child.Node)
 	}
 	return terms, active
 }
 
 func isActiveWeight(weight float64) bool {
 	return weight > 0 && !math.IsInf(weight, 1)
-}
-
-func activeNodes(children []Node) []*entry {
-	var active []*entry
-	for _, child := range children {
-		if child.e != nil {
-			active = append(active, child.e)
-		}
-	}
-	return active
 }
 
 func scoreBounds(terms []term) (lo, hi float64) {
@@ -198,20 +178,8 @@ func geometricTerms(terms []term) float64 {
 	return min(hi, max(lo, math.Exp(logSum)))
 }
 
-func branch(name string, score float64, children []*entry) Node {
-	return Node{e: &entry{name: name, score: score, children: children}}
-}
-
-func (e *entry) find(name string) *entry {
-	if e.name == name {
-		return e
-	}
-	for _, child := range e.children {
-		if found := child.find(name); found != nil {
-			return found
-		}
-	}
-	return nil
+func branch(name string, score float64, children []Node) Node {
+	return Node{name: name, score: score, children: children}
 }
 
 func clamp01(score float64) float64 {
