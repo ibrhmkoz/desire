@@ -1,26 +1,51 @@
 package desire
 
 import (
+	"fmt"
+	"io"
 	"math"
-	"slices"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+)
+
+const (
+	minScore  = 1e-9
+	minWeight = 1e-6
+	maxWeight = 1e15
 )
 
 // Weighted pairs a child node with its relative weight at a weighted combinator.
+// The zero value has weight 0 and drops out of the tree.
 type Weighted struct {
-	Node   Node
-	Weight float64
+	node   Node
+	weight float64
 }
 
-// Weight pairs a node with a relative weight for weighted mean combinators.
+// Weight pairs a node with a relative weight in [0, 1e15] for weighted mean combinators.
+// Weights below 1e-6 (including 0) drop the branch out of the tree.
+// Weight panics if weight is NaN, negative, or above 1e15.
 func Weight(node Node, weight float64) Weighted {
-	return Weighted{Node: node, Weight: weight}
+	if !(0 <= weight && weight <= maxWeight) {
+		panic(fmt.Sprintf("desire: weight %v out of [0, 1e15]", weight))
+	}
+	if weight < minWeight {
+		weight = 0
+	}
+	return Weighted{node: node, weight: weight}
 }
 
 // Node is an evaluated [0, 1] desirability node in a score tree. The zero value scores 0.
 type Node struct {
 	name     string
+	operator string
 	score    float64
-	children []Node
+	children []edge
+}
+
+type edge struct {
+	node  Node
+	label string
 }
 
 // Name returns the node's name, or "" if unnamed.
@@ -40,50 +65,95 @@ func (n Node) At(name string) (Node, bool) {
 		return n, true
 	}
 	for _, child := range n.children {
-		if found, ok := child.At(name); ok {
+		if found, ok := child.node.At(name); ok {
 			return found, true
 		}
 	}
 	return Node{}, false
 }
 
-// Leaf constructs an atomic [0, 1] node, clamping out-of-range scores and mapping NaN to 0.
+// String formats the evaluated subtree in pre-order with aligned [0, 1] scores.
+func (n Node) String() string {
+	if n.name == "" && n.operator == "" {
+		return fmt.Sprintf("%.4f", n.score)
+	}
+	var out strings.Builder
+	tw := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(tw, "%s\t%.4f", n.heading(""), n.score)
+	n.writeChildren(tw, "")
+	tw.Flush()
+	return out.String()
+}
+
+func (n Node) writeChildren(w io.Writer, indent string) {
+	for i, child := range n.children {
+		branch, next := "├─ ", indent+"│  "
+		if i == len(n.children)-1 { //alel:ignore equivalent: loop index i is bounded by len(n.children)-1
+			branch, next = "└─ ", indent+"   "
+		}
+		fmt.Fprintf(w, "\n%s\t%.4f", indent+branch+child.node.heading(child.label), child.node.score)
+		child.node.writeChildren(w, next)
+	}
+}
+
+func (n Node) heading(weight string) string {
+	var parts []string
+	if weight != "" {
+		parts = append(parts, weight)
+	}
+	if n.name != "" {
+		parts = append(parts, n.name)
+	}
+	if n.operator != "" {
+		parts = append(parts, "("+n.operator+")")
+	}
+	return strings.Join(parts, " ")
+}
+
+// Leaf constructs an atomic [0, 1] node.
+// Scores below 1e-9 settle to 0. Leaf panics if score is NaN or outside [0, 1].
 func Leaf(name string, score float64) Node {
-	return Node{name: name, score: clamp01(score)}
+	if !(0 <= score && score <= 1) {
+		panic(fmt.Sprintf("desire: leaf %q score %v out of [0, 1]", name, score))
+	}
+	if score < minScore {
+		score = 0
+	}
+	return Node{name: name, score: score}
 }
 
 // Min selects the weakest child with zero compensation.
 func Min(name string, children ...Node) Node {
 	if len(children) == 0 {
-		return branch(name, 0, nil)
+		return newBranch(name, "min", 0, nil)
 	}
-	lowest := children[0].Score()
+	lowest := children[0].score
 	for _, child := range children[1:] {
-		lowest = min(lowest, child.Score())
+		lowest = min(lowest, child.score)
 	}
-	return branch(name, lowest, slices.Clone(children))
+	return newBranch(name, "min", lowest, unweightedEdges(children))
 }
 
 // Harmonic computes the equal-weight harmonic mean for bottleneck pairs.
 func Harmonic(name string, children ...Node) Node {
-	return combineEqual(name, children, harmonicTerms)
+	return combineEqual(name, "harmonic", children, harmonicMean)
 }
 
-// WeightedHarmonic computes the weighted harmonic mean with positive weights normalized to 1.
-// Non-positive or non-finite weights drop out.
+// WeightedHarmonic computes the weighted harmonic mean with active weights normalized to 1.
+// Zero and sub-1e-6 weights drop out.
 func WeightedHarmonic(name string, children ...Weighted) Node {
-	return combineWeighted(name, children, harmonicTerms)
+	return combineWeighted(name, "harmonic", children, harmonicMean)
 }
 
 // Geometric computes the equal-weight geometric mean for proportional trade-offs.
 func Geometric(name string, children ...Node) Node {
-	return combineEqual(name, children, geometricTerms)
+	return combineEqual(name, "geometric", children, geometricMean)
 }
 
-// WeightedGeometric computes the weighted geometric mean with positive weights normalized to 1.
-// Non-positive or non-finite weights drop out.
+// WeightedGeometric computes the weighted geometric mean with active weights normalized to 1.
+// Zero and sub-1e-6 weights drop out.
 func WeightedGeometric(name string, children ...Weighted) Node {
-	return combineWeighted(name, children, geometricTerms)
+	return combineWeighted(name, "geometric", children, geometricMean)
 }
 
 type term struct {
@@ -91,100 +161,96 @@ type term struct {
 	weight float64
 }
 
-func combineEqual(name string, children []Node, reduce func([]term) float64) Node {
+func combineEqual(name, operator string, children []Node, mean func([]term) float64) Node {
 	if len(children) == 0 {
-		return branch(name, 0, nil)
+		return newBranch(name, operator, 0, nil)
 	}
 	weight := 1.0 / float64(len(children))
 	terms := make([]term, len(children))
 	for i, child := range children {
-		terms[i] = term{score: child.Score(), weight: weight}
+		terms[i] = term{score: child.score, weight: weight}
 	}
-	return branch(name, reduce(terms), slices.Clone(children))
+	return newBranch(name, operator, mean(terms), unweightedEdges(children))
 }
 
-func combineWeighted(name string, children []Weighted, reduce func([]term) float64) Node {
+func combineWeighted(name, operator string, children []Weighted, mean func([]term) float64) Node {
 	terms, active := normalizeWeights(children)
 	if len(terms) == 0 {
-		return branch(name, 0, nil)
+		return newBranch(name, operator, 0, nil)
 	}
-	return branch(name, reduce(terms), active)
+	return newBranch(name, operator, mean(terms), active)
 }
 
-func normalizeWeights(children []Weighted) ([]term, []Node) {
-	var maxWeight float64
+func normalizeWeights(children []Weighted) ([]term, []edge) {
+	var total float64
 	for _, child := range children {
-		if isActiveWeight(child.Weight) {
-			maxWeight = max(maxWeight, child.Weight)
-		}
+		total += child.weight
 	}
-
-	// Scale by maxWeight before summing so large weights like 1e308 do not overflow to +Inf.
-	var scaledTotal float64
-	for _, child := range children {
-		if isActiveWeight(child.Weight) {
-			scaledTotal += child.Weight / maxWeight
-		}
-	}
-
 	var terms []term
-	var active []Node
+	var active []edge
 	for _, child := range children {
-		if !isActiveWeight(child.Weight) {
+		if child.weight == 0 { //alel:ignore equivalent: Weight enforces child.weight >= 0
 			continue
 		}
-		weight := (child.Weight / maxWeight) / scaledTotal
-		if weight == 0 {
-			continue
-		}
-		terms = append(terms, term{score: child.Node.Score(), weight: weight})
-		active = append(active, child.Node)
+		terms = append(terms, term{score: child.node.score, weight: child.weight / total})
+		active = append(active, edge{node: child.node})
+	}
+	sole := len(active) == 1 //alel:ignore equivalent: loop below does not run when len(active) == 0
+	for i := range active {
+		active[i].label = formatPercent(terms[i].weight, sole)
 	}
 	return terms, active
 }
 
-func isActiveWeight(weight float64) bool {
-	return weight > 0 && !math.IsInf(weight, 1)
+func formatPercent(weight float64, sole bool) string {
+	if sole {
+		return "100%"
+	}
+	percent := int(math.Round(weight * 100))
+	if percent == 0 { //alel:ignore equivalent: positive weight makes rounded percent >= 0
+		return "<1%"
+	}
+	if percent == 100 { //alel:ignore equivalent: normalized weight <= 1 caps rounded percent at 100
+		return "99%"
+	}
+	return strconv.Itoa(percent) + "%"
 }
 
-func scoreBounds(terms []term) (lo, hi float64) {
-	lo, hi = terms[0].score, terms[0].score
+func scoreBounds(terms []term) (low, high float64) {
+	low, high = terms[0].score, terms[0].score
 	for _, t := range terms[1:] {
-		lo = min(lo, t.score)
-		hi = max(hi, t.score)
+		low = min(low, t.score)
+		high = max(high, t.score)
 	}
-	return lo, hi
+	return low, high
 }
 
-func harmonicTerms(terms []term) float64 {
-	lo, hi := scoreBounds(terms)
-	if lo == 0 {
-		return 0
-	}
-	// Scale reciprocals by lo so tiny positive scores like 1e-310 never overflow to +Inf.
-	var reciprocal float64
+func harmonicMean(terms []term) float64 {
+	low, high := scoreBounds(terms)
+	var sum float64
 	for _, t := range terms {
-		reciprocal += t.weight * (lo / t.score)
+		sum += t.weight / t.score
 	}
-	return min(hi, max(lo, lo/reciprocal))
+	return min(high, max(low, 1/sum))
 }
 
-func geometricTerms(terms []term) float64 {
-	lo, hi := scoreBounds(terms)
-	var logSum float64
+func geometricMean(terms []term) float64 {
+	low, high := scoreBounds(terms)
+	product := 1.0
 	for _, t := range terms {
-		logSum += t.weight * math.Log(t.score)
+		product *= math.Pow(t.score, t.weight)
 	}
-	return min(hi, max(lo, math.Exp(logSum)))
+	return min(high, max(low, product))
 }
 
-func branch(name string, score float64, children []Node) Node {
-	return Node{name: name, score: score, children: children}
+func unweightedEdges(children []Node) []edge {
+	edges := make([]edge, len(children))
+	for i, child := range children {
+		edges[i] = edge{node: child}
+	}
+	return edges
 }
 
-func clamp01(score float64) float64 {
-	if math.IsNaN(score) {
-		return 0
-	}
-	return min(1, max(0, score))
+func newBranch(name, operator string, score float64, children []edge) Node {
+	return Node{name: name, operator: operator, score: score, children: children}
 }

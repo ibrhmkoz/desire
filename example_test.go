@@ -22,11 +22,19 @@ func Example() {
 	honest := evaluate(0.92, 0.85, 0.70)
 	cheated := evaluate(0.94, 0.52, 0.95) // skips hard inputs to inflate Speed
 
-	honestQuality, _ := honest.At("Quality")
-	cheatedQuality, _ := cheated.At("Quality")
-	fmt.Printf("honest:  %.4f (quality %.4f)\n", honest.Score(), honestQuality.Score())
-	fmt.Printf("cheated: %.4f (quality %.4f)\n", cheated.Score(), cheatedQuality.Score())
+	fmt.Println(honest)
+	fmt.Println()
+	fmt.Println(cheated)
 	// Output:
-	// honest:  0.8434 (quality 0.8836)
-	// cheated: 0.7181 (quality 0.6696)
+	// D (geometric)              0.8434
+	// ├─ 80% Quality (harmonic)  0.8836
+	// │  ├─ Accuracy             0.9200
+	// │  └─ Coverage             0.8500
+	// └─ 20% Speed               0.7000
+	//
+	// D (geometric)              0.7181
+	// ├─ 80% Quality (harmonic)  0.6696
+	// │  ├─ Accuracy             0.9400
+	// │  └─ Coverage             0.5200
+	// └─ 20% Speed               0.9500
 }

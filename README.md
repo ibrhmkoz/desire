@@ -1,6 +1,6 @@
 # desire
 
-Harrington `[0, 1]` desirability trees for Go (`0` = unacceptable, `1` = ideal). Strong signals never mask a broken one. Zero dependencies.
+Harrington `[0, 1]` desirability trees for Go (`0` = unacceptable, `1` = ideal). Strong signals never mask a broken one. Zero runtime dependencies.
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/ibrhmkoz/desire.svg)](https://pkg.go.dev/github.com/ibrhmkoz/desire)
 
@@ -14,7 +14,7 @@ Map each raw signal and its red-line cliff to `[0, 1]` once at the `Leaf` bounda
 
 ```go
 func httpErrors(rate float64) desire.Node {
-    if rate < 0 || rate > 0.05 { // Red line lives at the leaf boundary.
+    if math.IsNaN(rate) || rate < 0 || rate > 0.05 { // Red line lives at the leaf boundary.
         return desire.Leaf("HTTP5xx", 0)
     }
     return desire.Leaf("HTTP5xx", math.Exp(-rate/0.02))
@@ -30,15 +30,15 @@ d := desire.WeightedGeometric("D",
     desire.Weight(desire.Leaf("Speed", 0.70), 1),
 )
 
-fmt.Printf("overall: %.4f\n", d.Score())
-if q, ok := d.At("Quality"); ok {
-    fmt.Printf("quality: %.4f\n", q.Score())
-}
+fmt.Println(d)
 ```
 
 ```text
-overall: 0.8434
-quality: 0.8836
+D (geometric)              0.8434
+├─ 80% Quality (harmonic)  0.8836
+│  ├─ Accuracy             0.9200
+│  └─ Coverage             0.8500
+└─ 20% Speed               0.7000
 ```
 
 ## Design
@@ -76,7 +76,7 @@ Only three trade-offs remain.
 | `Harmonic` / `WeightedHarmonic` | Bottleneck, smooth gradient | `0.5538` | Precision/recall pairs (F1), flat rollout trees where one bad signal must stand out. |
 | `Geometric` / `WeightedGeometric` | Proportional (constant elasticity) | `0.6000` | Distinct axes like Quality vs. Speed. A 10% drop has the same relative cost everywhere. |
 
-Weights are relative and normalized automatically (`4:1` equals `0.80:0.20`). Non-positive or non-finite weights drop out cleanly.
+Weights live in `[0, 1e15]` and normalize automatically (`4:1` equals `0.80:0.20`). Zero and sub-`1e-6` weights drop out cleanly. Out-of-range scores or weights panic immediately.
 
 #### Excluded on Purpose
 
@@ -103,6 +103,7 @@ Every metric invites gaming (Goodhart's law). Test your evaluation tree against 
 - **Adversarial attacks.** Skip hard inputs to look fast. Relabel failures as timeouts. Assert `evaluate(honest).Score() > evaluate(cheated).Score()`.
 - **Golden pairs.** Pick `(better, worse)` runs where human judgment is certain. Assert `evaluate(better).Score() > evaluate(worse).Score()`.
 - **Boundaries and jitter.** Assert behavior on `0`, `NaN`, `Inf`, negative inputs, and small timing noise.
+- **Tree snapshots.** Assert on `node.String()` to see every leaf score, combinator, and normalized weight at a glance.
 
 ## License
 

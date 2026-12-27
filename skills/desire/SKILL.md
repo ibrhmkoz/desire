@@ -26,7 +26,7 @@ func httpErrors(rate float64) desire.Node {
 }
 ```
 
-Everything above `Leaf` sees only `[0, 1]` nodes. Never read raw inputs or re-check guardrails in a branch.
+`Leaf` requires a score in `[0, 1]` and panics otherwise (scores below `1e-9` settle to `0`). Everything above `Leaf` sees only `[0, 1]` nodes. Never read raw inputs or re-check guardrails in a branch.
 
 ## 2. Keep the Tree Flat
 
@@ -48,7 +48,7 @@ Extra nesting distorts effective weights and hides bottlenecks.
 | `Harmonic` / `WeightedHarmonic` | Bottleneck-focused, smooth gradient | Precision/recall pairs (F1), or flat multi-signal DAGs (e.g. rollout health) where one bad leaf must stand out. |
 | `Geometric` / `WeightedGeometric` | Proportional trade-off (constant elasticity) | Balancing distinct axes (e.g. Quality vs. Speed) where a 10% drop should carry fixed relative cost. |
 
-Weights are relative and normalized automatically (`4:1` equals `0.80:0.20`). Non-positive or non-finite weights drop out cleanly.
+Weights live in `[0, 1e15]` and normalize automatically (`4:1` equals `0.80:0.20`). Zero and sub-`1e-6` weights drop out cleanly. Negative, `NaN`, `Inf`, or `> 1e15` weights panic.
 
 Never re-implement `Product` (adding a child shrinks all scores), `Max` / OR (one `1.0` hides broken siblings), or `Arithmetic` (strong siblings mask a `0.0` child).
 
@@ -63,6 +63,7 @@ Every metric invites gaming (Goodhart's law). Write tests that try to break your
    Assert that the cheated run scores strictly lower (`Evaluate(honest).Score() > Evaluate(cheated).Score()`), and inspect affected subtrees with `At(name)`.
 2. **Golden pairs.** Write 10–20 `(better, worse)` pairs where human judgment is certain. Assert `Evaluate(better).Score() > Evaluate(worse).Score()`.
 3. **Boundaries and jitter.** Test `0`, `NaN`, `Inf`, negative inputs, exact red-line thresholds, and small measurement noise (e.g. 1% timing jitter).
+4. **Tree snapshots.** Assert on `node.String()` so readers see every leaf score, combinator, and normalized weight at a glance.
 
 ## Review Checklist
 
@@ -72,4 +73,4 @@ Before finishing, verify every item:
 - [ ] Zero taxonomy folders (`Guardrails`, `Utility`, `Misc`).
 - [ ] Every branch uses `Min`, `Harmonic`, or `Geometric` for a stated reason.
 - [ ] Soft non-fatal leaves use a positive floor instead of masking in a parent.
-- [ ] Tests include adversarial gaming attacks, golden pairs, and boundary inputs.
+- [ ] Tests include adversarial gaming attacks, golden pairs, boundary inputs, and `node.String()` snapshots.
