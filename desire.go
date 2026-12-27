@@ -2,11 +2,9 @@ package desire
 
 import (
 	"fmt"
-	"io"
 	"math"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 )
 
 const (
@@ -72,42 +70,42 @@ func (n Node) At(name string) (Node, bool) {
 	return Node{}, false
 }
 
-// String formats the evaluated subtree in pre-order with aligned [0, 1] scores.
+// String formats the evaluated subtree recursively as a Unicode box-drawing tree.
 func (n Node) String() string {
-	if n.name == "" && n.operator == "" {
-		return fmt.Sprintf("%.4f", n.score)
-	}
 	var out strings.Builder
-	tw := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
-	fmt.Fprintf(tw, "%s\t%.4f", n.heading(""), n.score)
-	n.writeChildren(tw, "")
-	tw.Flush()
+	out.WriteString(n.header())
+	for i, child := range n.children {
+		out.WriteByte('\n')
+		out.WriteString(indent(child.String(), i == len(n.children)-1)) //alel:ignore equivalent: loop index i is bounded by len(n.children)-1
+	}
 	return out.String()
 }
 
-func (n Node) writeChildren(w io.Writer, indent string) {
-	for i, child := range n.children {
-		branch, next := "├─ ", indent+"│  "
-		if i == len(n.children)-1 { //alel:ignore equivalent: loop index i is bounded by len(n.children)-1
-			branch, next = "└─ ", indent+"   "
-		}
-		fmt.Fprintf(w, "\n%s\t%.4f", indent+branch+child.node.heading(child.label), child.node.score)
-		child.node.writeChildren(w, next)
+func (n Node) header() string {
+	label := n.name
+	if n.operator != "" {
+		label = strings.TrimPrefix(label+" ("+n.operator+")", " ")
 	}
+	score := fmt.Sprintf("%.4f", n.score)
+	if label == "" {
+		return score
+	}
+	return label + ": " + score
 }
 
-func (n Node) heading(weight string) string {
-	var parts []string
-	if weight != "" {
-		parts = append(parts, weight)
+func (e edge) String() string {
+	if e.label == "" {
+		return e.node.String()
 	}
-	if n.name != "" {
-		parts = append(parts, n.name)
+	return e.label + " " + e.node.String()
+}
+
+func indent(block string, last bool) string {
+	head, rest := "├─ ", "\n│  "
+	if last {
+		head, rest = "└─ ", "\n   "
 	}
-	if n.operator != "" {
-		parts = append(parts, "("+n.operator+")")
-	}
-	return strings.Join(parts, " ")
+	return head + strings.ReplaceAll(block, "\n", rest)
 }
 
 // Leaf constructs an atomic [0, 1] node.

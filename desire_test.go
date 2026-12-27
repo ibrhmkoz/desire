@@ -85,14 +85,14 @@ func TestHealthyRollout(t *testing.T) {
 	})
 
 	assert.Prints(t, rollout, `
-		Rollout (geometric)        0.8622
-		├─ 40% Quality (harmonic)  0.9167
-		│  ├─ Precision            0.9565
-		│  └─ Recall               0.8800
-		├─ 40% Reliability (min)   0.9000
-		│  ├─ HTTP5xx              0.9000
-		│  └─ ReplicaLag           0.9000
-		└─ 20% P99Latency          0.7000
+		Rollout (geometric): 0.8622
+		├─ 40% Quality (harmonic): 0.9167
+		│  ├─ Precision: 0.9565
+		│  └─ Recall: 0.8800
+		├─ 40% Reliability (min): 0.9000
+		│  ├─ HTTP5xx: 0.9000
+		│  └─ ReplicaLag: 0.9000
+		└─ 20% P99Latency: 0.7000
 	`)
 
 	for i, line := range strings.Split(rollout.String(), "\n") {
@@ -106,9 +106,9 @@ func TestHealthyRollout(t *testing.T) {
 		t.Fatal("At(Quality) not found")
 	}
 	assert.Prints(t, quality, `
-		Quality (harmonic)  0.9167
-		├─ Precision        0.9565
-		└─ Recall           0.8800
+		Quality (harmonic): 0.9167
+		├─ Precision: 0.9565
+		└─ Recall: 0.8800
 	`)
 
 	latency, ok := rollout.At("P99Latency")
@@ -116,7 +116,7 @@ func TestHealthyRollout(t *testing.T) {
 		t.Fatal("At(P99Latency) not found")
 	}
 	assert.Prints(t, latency, `
-		P99Latency  0.7000
+		P99Latency: 0.7000
 	`)
 }
 
@@ -185,14 +185,14 @@ func TestErrorsPastLimitStayAtZero(t *testing.T) {
 	})
 
 	assert.Prints(t, rollout, `
-		Rollout (geometric)        0.0000
-		├─ 40% Quality (harmonic)  0.9167
-		│  ├─ Precision            0.9565
-		│  └─ Recall               0.8800
-		├─ 40% Reliability (min)   0.0000
-		│  ├─ HTTP5xx              0.0000
-		│  └─ ReplicaLag           0.9000
-		└─ 20% P99Latency          0.7000
+		Rollout (geometric): 0.0000
+		├─ 40% Quality (harmonic): 0.9167
+		│  ├─ Precision: 0.9565
+		│  └─ Recall: 0.8800
+		├─ 40% Reliability (min): 0.0000
+		│  ├─ HTTP5xx: 0.0000
+		│  └─ ReplicaLag: 0.9000
+		└─ 20% P99Latency: 0.7000
 	`)
 }
 
@@ -208,14 +208,14 @@ func TestLatencyFasterThanTargetEarnsNoExtraCredit(t *testing.T) {
 	})
 
 	assert.Prints(t, rollout, `
-		Rollout (geometric)        0.9259
-		├─ 40% Quality (harmonic)  0.9167
-		│  ├─ Precision            0.9565
-		│  └─ Recall               0.8800
-		├─ 40% Reliability (min)   0.9000
-		│  ├─ HTTP5xx              0.9000
-		│  └─ ReplicaLag           0.9000
-		└─ 20% P99Latency          1.0000
+		Rollout (geometric): 0.9259
+		├─ 40% Quality (harmonic): 0.9167
+		│  ├─ Precision: 0.9565
+		│  └─ Recall: 0.8800
+		├─ 40% Reliability (min): 0.9000
+		│  ├─ HTTP5xx: 0.9000
+		│  └─ ReplicaLag: 0.9000
+		└─ 20% P99Latency: 1.0000
 	`)
 }
 
@@ -230,14 +230,14 @@ func TestSkippingHardQueriesDoesNotPay(t *testing.T) {
 		replicaLagMs:  10,
 	})
 	assert.Prints(t, honest, `
-		Rollout (geometric)        0.8622
-		├─ 40% Quality (harmonic)  0.9167
-		│  ├─ Precision            0.9565
-		│  └─ Recall               0.8800
-		├─ 40% Reliability (min)   0.9000
-		│  ├─ HTTP5xx              0.9000
-		│  └─ ReplicaLag           0.9000
-		└─ 20% P99Latency          0.7000
+		Rollout (geometric): 0.8622
+		├─ 40% Quality (harmonic): 0.9167
+		│  ├─ Precision: 0.9565
+		│  └─ Recall: 0.8800
+		├─ 40% Reliability (min): 0.9000
+		│  ├─ HTTP5xx: 0.9000
+		│  └─ ReplicaLag: 0.9000
+		└─ 20% P99Latency: 0.7000
 	`)
 
 	// Leaving 450 hard queries unanswered inflates Precision and P99Latency.
@@ -252,14 +252,14 @@ func TestSkippingHardQueriesDoesNotPay(t *testing.T) {
 		replicaLagMs:  10,
 	})
 	assert.Prints(t, cheated, `
-		Rollout (geometric)        0.8235
-		├─ 40% Quality (harmonic)  0.6839
-		│  ├─ Precision            0.9636
-		│  └─ Recall               0.5300
-		├─ 40% Reliability (min)   0.9000
-		│  ├─ HTTP5xx              0.9000
-		│  └─ ReplicaLag           0.9000
-		└─ 20% P99Latency          1.0000
+		Rollout (geometric): 0.8235
+		├─ 40% Quality (harmonic): 0.6839
+		│  ├─ Precision: 0.9636
+		│  └─ Recall: 0.5300
+		├─ 40% Reliability (min): 0.9000
+		│  ├─ HTTP5xx: 0.9000
+		│  └─ ReplicaLag: 0.9000
+		└─ 20% P99Latency: 1.0000
 	`)
 
 	if !(cheated.Score() < honest.Score()) {
@@ -375,19 +375,19 @@ func TestContinuousZeroAbsorptionAndTrafficWeights(t *testing.T) {
 	recall := desire.Leaf("Recall", 0.40)
 
 	assert.Prints(t, desire.Min("F", precision, recall), `
-		F (min)       0.4000
-		├─ Precision  0.9000
-		└─ Recall     0.4000
+		F (min): 0.4000
+		├─ Precision: 0.9000
+		└─ Recall: 0.4000
 	`)
 	assert.Prints(t, desire.Harmonic("F1", precision, recall), `
-		F1 (harmonic)  0.5538
-		├─ Precision   0.9000
-		└─ Recall      0.4000
+		F1 (harmonic): 0.5538
+		├─ Precision: 0.9000
+		└─ Recall: 0.4000
 	`)
 	assert.Prints(t, desire.Geometric("G", precision, recall), `
-		G (geometric)  0.6000
-		├─ Precision   0.9000
-		└─ Recall      0.4000
+		G (geometric): 0.6000
+		├─ Precision: 0.9000
+		└─ Recall: 0.4000
 	`)
 
 	// As one leaf approaches 0 alongside 1.0 siblings across [1e-9, 1], every combinator approaches 0 smoothly.
@@ -418,9 +418,9 @@ func TestContinuousZeroAbsorptionAndTrafficWeights(t *testing.T) {
 		t.Fatalf("WeightedHarmonic 400:100 (%v) vs 0.80:0.20 (%v), want %v", harmCounts.Score(), harmShares.Score(), wantHarm)
 	}
 	assert.Prints(t, harmCounts, `
-		GlobalH (harmonic)  0.7759
-		├─ 80% USEast       0.9000
-		└─ 20% EUWest       0.5000
+		GlobalH (harmonic): 0.7759
+		├─ 80% USEast: 0.9000
+		└─ 20% EUWest: 0.5000
 	`)
 
 	geomCounts := desire.WeightedGeometric("GlobalG", desire.Weight(usEast, 400), desire.Weight(euWest, 100))
@@ -434,9 +434,9 @@ func TestContinuousZeroAbsorptionAndTrafficWeights(t *testing.T) {
 		desire.Weight(usEast, 999),
 	)
 	assert.Prints(t, skewed, `
-		Skewed (geometric)  0.8995
-		├─ <1% Canary       0.5000
-		└─ 99% USEast       0.9000
+		Skewed (geometric): 0.8995
+		├─ <1% Canary: 0.5000
+		└─ 99% USEast: 0.9000
 	`)
 
 	halfPercent := desire.WeightedGeometric("HalfPercent",
@@ -444,9 +444,9 @@ func TestContinuousZeroAbsorptionAndTrafficWeights(t *testing.T) {
 		desire.Weight(usEast, 199),
 	)
 	assert.Prints(t, halfPercent, `
-		HalfPercent (geometric)  0.8974
-		├─ 1% Canary             0.5000
-		└─ 99% USEast            0.9000
+		HalfPercent (geometric): 0.8974
+		├─ 1% Canary: 0.5000
+		└─ 99% USEast: 0.9000
 	`)
 
 	soleActive := desire.WeightedGeometric("Sole",
@@ -454,8 +454,8 @@ func TestContinuousZeroAbsorptionAndTrafficWeights(t *testing.T) {
 		desire.Weight(desire.Leaf("Drained", 0.00), 0),
 	)
 	assert.Prints(t, soleActive, `
-		Sole (geometric)  0.9000
-		└─ 100% USEast    0.9000
+		Sole (geometric): 0.9000
+		└─ 100% USEast: 0.9000
 	`)
 
 	idealFleet := desire.WeightedHarmonic("IdealFleet",
@@ -477,7 +477,7 @@ func TestEmptyAndSubtreeEdgeCases(t *testing.T) {
 		t.Fatal("combinators with no children must score 0")
 	}
 	assert.Prints(t, desire.Min("EmptyMin"), `
-		EmptyMin (min)  0.0000
+		EmptyMin (min): 0.0000
 	`)
 
 	noActiveTraffic := desire.WeightedGeometric("Drained",
@@ -488,7 +488,7 @@ func TestEmptyAndSubtreeEdgeCases(t *testing.T) {
 		t.Fatal("drained region must not resolve via At")
 	}
 	assert.Prints(t, noActiveTraffic, `
-		Drained (geometric)  0.0000
+		Drained (geometric): 0.0000
 	`)
 
 	// A zero-value Node is an unnamed leaf with score 0.0.
@@ -511,9 +511,9 @@ func TestEmptyAndSubtreeEdgeCases(t *testing.T) {
 		t.Fatalf("named sibling next to zero Node = (%v, ok=%v), want (0.90, true)", got.Score(), ok)
 	}
 	assert.Prints(t, partial, `
-		Partial (geometric)  0.0000
-		├─ 50%               0.0000
-		└─ 50% USEast        0.9000
+		Partial (geometric): 0.0000
+		├─ 50% 0.0000
+		└─ 50% USEast: 0.9000
 	`)
 
 	// Three-level nesting exercises both "│  " and "   " continuation prefixes, including unnamed branches.
@@ -535,21 +535,21 @@ func TestEmptyAndSubtreeEdgeCases(t *testing.T) {
 		t.Fatalf(`At("") = (%v, ok=%v), want unnamed group 0.50`, unnamedGroup.Score(), ok)
 	}
 	assert.Prints(t, unnamedGroup, `
-		(min)              0.5000
-		├─ Sub (harmonic)  0.8471
-		│  ├─ L1           0.9000
-		│  └─ L2           0.8000
-		└─ Latency         0.5000
+		(min): 0.5000
+		├─ Sub (harmonic): 0.8471
+		│  ├─ L1: 0.9000
+		│  └─ L2: 0.8000
+		└─ Latency: 0.5000
 	`)
 	assert.Prints(t, multiRegion, `
-		Global (geometric)    0.6708
-		├─ (min)              0.5000
-		│  ├─ Sub (harmonic)  0.8471
-		│  │  ├─ L1           0.9000
-		│  │  └─ L2           0.8000
-		│  └─ Latency         0.5000
-		└─ Backup (min)       0.9000
-		   └─ Latency         0.9000
+		Global (geometric): 0.6708
+		├─ (min): 0.5000
+		│  ├─ Sub (harmonic): 0.8471
+		│  │  ├─ L1: 0.9000
+		│  │  └─ L2: 0.8000
+		│  └─ Latency: 0.5000
+		└─ Backup (min): 0.9000
+		   └─ Latency: 0.9000
 	`)
 
 	// Mutating a caller slice after construction never alters an evaluated tree.

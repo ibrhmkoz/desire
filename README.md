@@ -34,11 +34,11 @@ fmt.Println(d)
 ```
 
 ```text
-D (geometric)              0.8434
-├─ 80% Quality (harmonic)  0.8836
-│  ├─ Accuracy             0.9200
-│  └─ Coverage             0.8500
-└─ 20% Speed               0.7000
+D (geometric): 0.8434
+├─ 80% Quality (harmonic): 0.8836
+│  ├─ Accuracy: 0.9200
+│  └─ Coverage: 0.8500
+└─ 20% Speed: 0.7000
 ```
 
 ## Design

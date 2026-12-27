@@ -26,15 +26,15 @@ func Example() {
 	fmt.Println()
 	fmt.Println(cheated)
 	// Output:
-	// D (geometric)              0.8434
-	// ├─ 80% Quality (harmonic)  0.8836
-	// │  ├─ Accuracy             0.9200
-	// │  └─ Coverage             0.8500
-	// └─ 20% Speed               0.7000
+	// D (geometric): 0.8434
+	// ├─ 80% Quality (harmonic): 0.8836
+	// │  ├─ Accuracy: 0.9200
+	// │  └─ Coverage: 0.8500
+	// └─ 20% Speed: 0.7000
 	//
-	// D (geometric)              0.7181
-	// ├─ 80% Quality (harmonic)  0.6696
-	// │  ├─ Accuracy             0.9400
-	// │  └─ Coverage             0.5200
-	// └─ 20% Speed               0.9500
+	// D (geometric): 0.7181
+	// ├─ 80% Quality (harmonic): 0.6696
+	// │  ├─ Accuracy: 0.9400
+	// │  └─ Coverage: 0.5200
+	// └─ 20% Speed: 0.9500
 }
