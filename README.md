@@ -1,6 +1,6 @@
 # desire
 
-Compose `[0, 1]` Harrington desirability scores (a common scale where `0` is unacceptable and `1` is ideal) into a queryable tree. Zero dependencies.
+Harrington `[0, 1]` desirability trees for Go (`0` = unacceptable, `1` = ideal). Strong signals never mask a broken one. Zero dependencies.
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/ibrhmkoz/desire.svg)](https://pkg.go.dev/github.com/ibrhmkoz/desire)
 
@@ -10,7 +10,7 @@ go get github.com/ibrhmkoz/desire
 
 ## Example
 
-Map each raw signal and its red-line cliff to `[0, 1]` once at the `Leaf` boundary (`0` = unacceptable, `1` = ideal). Compose them into a tree you can query at any branch.
+Map each raw signal and its red-line cliff to `[0, 1]` once at the `Leaf` boundary. Compose them into a tree you can query at any branch.
 
 ```go
 func httpErrors(rate float64) desire.Node {
