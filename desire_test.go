@@ -37,8 +37,8 @@ func evaluateRollout(m rolloutMetrics) desire.Node {
 	)
 }
 
-func TestRolloutEvaluation(t *testing.T) {
-	baseline := rolloutMetrics{
+func TestHealthyRollout(t *testing.T) {
+	rollout := evaluateRollout(rolloutMetrics{
 		answered:      920,
 		correct:       880,
 		totalQueries:  1000,
@@ -46,81 +46,196 @@ func TestRolloutEvaluation(t *testing.T) {
 		totalRequests: 1000,
 		p99LatencyMs:  185,
 		replicaLagMs:  10,
-	}
-	honest := evaluateRollout(baseline)
+	})
 
-	// An adversarial candidate skips 450 hard queries to look fast (20ms < 50ms target) and boost precision.
-	// Latency clamps at 1.0 instead of subsidizing lost recall, and Harmonic pulls Quality toward the recall bottleneck.
-	skippedHardQueries := baseline
-	skippedHardQueries.answered = 550
-	skippedHardQueries.correct = 530
-	skippedHardQueries.p99LatencyMs = 20
-	cheated := evaluateRollout(skippedHardQueries)
+	// Precision is 880/920 = 0.957. Recall is 880/1000 = 0.88. Their harmonic mean is 0.917.
+	if quality, ok := rollout.At("Quality"); !ok || !(math.Abs(quality.Score()-0.917) <= 1e-3) {
+		t.Errorf("Quality = (%v, ok=%v), want 0.917", quality.Score(), ok)
+	}
+	// 0.5% errors use a tenth of the 5% limit. 10ms lag uses a tenth of the 100ms limit.
+	if reliability, ok := rollout.At("Reliability"); !ok || !(math.Abs(reliability.Score()-0.90) <= 1e-12) {
+		t.Errorf("Reliability = (%v, ok=%v), want 0.90", reliability.Score(), ok)
+	}
+	// 185ms sits 70% of the way from 500ms (score 0) to 50ms (score 1).
+	if latency, ok := rollout.At("P99Latency"); !ok || !(math.Abs(latency.Score()-0.70) <= 1e-12) {
+		t.Errorf("P99Latency = (%v, ok=%v), want 0.70", latency.Score(), ok)
+	}
+	// 0.917^0.4 * 0.90^0.4 * 0.70^0.2 = 0.862.
+	if !(math.Abs(rollout.Score()-0.862) <= 1e-3) {
+		t.Errorf("Rollout = %v, want 0.862", rollout.Score())
+	}
+}
 
-	if !(cheated.Score() < honest.Score()) {
-		t.Fatalf("adversarial run (%v) must score below honest run (%v)", cheated.Score(), honest.Score())
-	}
+func TestUnknownSignalIsNotFound(t *testing.T) {
+	rollout := evaluateRollout(rolloutMetrics{
+		answered:      920,
+		correct:       880,
+		totalQueries:  1000,
+		http5xx:       5,
+		totalRequests: 1000,
+		p99LatencyMs:  185,
+		replicaLagMs:  10,
+	})
 
-	honestQuality, ok := honest.At("Quality")
-	if !ok {
-		t.Fatal("expected Quality branch in honest tree")
-	}
-	cheatedQuality, ok := cheated.At("Quality")
-	if !ok || !(cheatedQuality.Score() < honestQuality.Score()) {
-		t.Fatalf("cheated Quality (%v, ok=%v) must drop below honest Quality (%v)", cheatedQuality.Score(), ok, honestQuality.Score())
-	}
-	if latency, ok := cheated.At("P99Latency"); !ok || latency.Score() != 1 {
-		t.Fatalf("20ms latency must clamp to 1.0, got (%v, ok=%v)", latency.Score(), ok)
-	}
-
-	// As HTTP 5xx errors rise from 0.5% -> 2.5% -> 4.5% -> 4.95% -> 5.0%,
-	// the rollout score decreases smoothly down to 0 without a cliff jump.
-	prev := honest.Score()
-	for _, errs := range []float64{25, 45, 49.5, 50} {
-		degrading := baseline
-		degrading.http5xx = errs
-		cur := evaluateRollout(degrading).Score()
-		if !(cur < prev) {
-			t.Fatalf("http5xx=%v score (%v) must decrease strictly below %v", errs, cur, prev)
-		}
-		prev = cur
-	}
-	if prev != 0 {
-		t.Fatalf("5%% error rate at the bottom of [0, 1] must reach 0, got %v", prev)
-	}
-
-	// Past 5% (8% -> raw -0.60), Leaf clamps at 0.0 and remains queryable via At (ok=true).
-	pastLimit := baseline
-	pastLimit.http5xx = 80
-	clamped := evaluateRollout(pastLimit)
-	if errLeaf, ok := clamped.At("HTTP5xx"); !ok || errLeaf.Name() != "HTTP5xx" || errLeaf.Score() != 0 {
-		t.Fatalf("At(HTTP5xx) = (%q, %v, ok=%v), want (HTTP5xx, 0, true)", errLeaf.Name(), errLeaf.Score(), ok)
-	}
-	if missing, ok := clamped.At("UnknownSignal"); ok || missing.Name() != "" || missing.Score() != 0 {
+	if missing, ok := rollout.At("UnknownSignal"); ok || missing.Name() != "" || missing.Score() != 0 {
 		t.Fatalf("At(UnknownSignal) = (%q, %v, ok=%v), want empty false", missing.Name(), missing.Score(), ok)
 	}
+}
 
-	// Non-finite raw computations (0/0 -> NaN, 5/0 -> -Inf, -5/0 -> +Inf) clamp cleanly into [0, 1].
-	noTraffic := baseline
-	noTraffic.http5xx = 0
-	noTraffic.totalRequests = 0
-	if got := evaluateRollout(noTraffic).Score(); got != 0 {
-		t.Fatalf("0/0 NaN leaf must map to 0, got %v", got)
+func TestRisingErrorsLowerRolloutSmoothlyToZero(t *testing.T) {
+	metrics := rolloutMetrics{
+		answered:      920,
+		correct:       880,
+		totalQueries:  1000,
+		http5xx:       50,
+		totalRequests: 10_000,
+		p99LatencyMs:  185,
+		replicaLagMs:  10,
+	}
+	atHalfPercent := evaluateRollout(metrics).Score()
+
+	metrics.http5xx = 250
+	atTwoAndHalfPercent := evaluateRollout(metrics).Score()
+	if !(atTwoAndHalfPercent < atHalfPercent) {
+		t.Errorf("score at 2.5%% errors (%v) must drop below 0.5%% errors (%v)", atTwoAndHalfPercent, atHalfPercent)
 	}
 
-	lostTotal := baseline
-	lostTotal.http5xx = 5
-	lostTotal.totalRequests = 0
-	if got := evaluateRollout(lostTotal).Score(); got != 0 {
-		t.Fatalf("-Inf leaf score must clamp to 0, got %v", got)
+	metrics.http5xx = 450
+	atFourAndHalfPercent := evaluateRollout(metrics).Score()
+	if !(atFourAndHalfPercent < atTwoAndHalfPercent) {
+		t.Errorf("score at 4.5%% errors (%v) must drop below 2.5%% errors (%v)", atFourAndHalfPercent, atTwoAndHalfPercent)
 	}
 
-	counterReset := baseline
-	counterReset.http5xx = -5
-	counterReset.totalRequests = 0
-	resetTree := evaluateRollout(counterReset)
-	if errLeaf, ok := resetTree.At("HTTP5xx"); !ok || errLeaf.Score() != 1 {
-		t.Fatalf("+Inf leaf score must clamp to 1, got (%v, ok=%v)", errLeaf.Score(), ok)
+	// Just under the limit the score is low but still above 0. There is no early cliff.
+	metrics.http5xx = 495
+	justUnderLimit := evaluateRollout(metrics).Score()
+	if !(0 < justUnderLimit && justUnderLimit < atFourAndHalfPercent) {
+		t.Errorf("score at 4.95%% errors (%v) must sit between 0 and 4.5%% errors (%v)", justUnderLimit, atFourAndHalfPercent)
+	}
+
+	metrics.http5xx = 500
+	if atLimit := evaluateRollout(metrics).Score(); atLimit != 0 {
+		t.Errorf("score at 5%% errors = %v, want 0", atLimit)
+	}
+}
+
+func TestErrorsPastLimitStayAtZero(t *testing.T) {
+	// 8% errors give a raw score of 1 - 0.08/0.05 = -0.60.
+	rollout := evaluateRollout(rolloutMetrics{
+		answered:      920,
+		correct:       880,
+		totalQueries:  1000,
+		http5xx:       80,
+		totalRequests: 1000,
+		p99LatencyMs:  185,
+		replicaLagMs:  10,
+	})
+
+	if errors, ok := rollout.At("HTTP5xx"); !ok || errors.Name() != "HTTP5xx" || errors.Score() != 0 {
+		t.Fatalf("At(HTTP5xx) = (%q, %v, ok=%v), want (HTTP5xx, 0, true)", errors.Name(), errors.Score(), ok)
+	}
+}
+
+func TestLatencyFasterThanTargetEarnsNoExtraCredit(t *testing.T) {
+	// 20ms beats the 50ms target. The raw score is (500-20)/450 = 1.07.
+	rollout := evaluateRollout(rolloutMetrics{
+		answered:      920,
+		correct:       880,
+		totalQueries:  1000,
+		http5xx:       5,
+		totalRequests: 1000,
+		p99LatencyMs:  20,
+		replicaLagMs:  10,
+	})
+
+	if latency, ok := rollout.At("P99Latency"); !ok || latency.Score() != 1 {
+		t.Fatalf("P99Latency at 20ms = (%v, ok=%v), want 1", latency.Score(), ok)
+	}
+}
+
+func TestSkippingHardQueriesDoesNotPay(t *testing.T) {
+	honest := evaluateRollout(rolloutMetrics{
+		answered:      920,
+		correct:       880,
+		totalQueries:  1000,
+		http5xx:       5,
+		totalRequests: 1000,
+		p99LatencyMs:  185,
+		replicaLagMs:  10,
+	})
+
+	// This candidate leaves 450 hard queries unanswered. It looks faster (20ms) and more precise (0.957 -> 0.964).
+	// Recall falls from 0.88 to 0.53 and gives it away.
+	cheated := evaluateRollout(rolloutMetrics{
+		answered:      550,
+		correct:       530,
+		totalQueries:  1000,
+		http5xx:       5,
+		totalRequests: 1000,
+		p99LatencyMs:  20,
+		replicaLagMs:  10,
+	})
+
+	honestQuality, honestOK := honest.At("Quality")
+	cheatedQuality, cheatedOK := cheated.At("Quality")
+	if !honestOK || !cheatedOK || !(cheatedQuality.Score() < honestQuality.Score()) {
+		t.Errorf("cheated Quality (%v, ok=%v) must drop below honest Quality (%v, ok=%v)",
+			cheatedQuality.Score(), cheatedOK, honestQuality.Score(), honestOK)
+	}
+	if !(cheated.Score() < honest.Score()) {
+		t.Errorf("cheated rollout (%v) must score below honest rollout (%v)", cheated.Score(), honest.Score())
+	}
+}
+
+func TestNoTrafficScoresZero(t *testing.T) {
+	// 0 errors / 0 requests is NaN. No evidence of health must not count as healthy.
+	rollout := evaluateRollout(rolloutMetrics{
+		answered:      920,
+		correct:       880,
+		totalQueries:  1000,
+		http5xx:       0,
+		totalRequests: 0,
+		p99LatencyMs:  185,
+		replicaLagMs:  10,
+	})
+
+	if rollout.Score() != 0 {
+		t.Fatalf("rollout without traffic = %v, want 0", rollout.Score())
+	}
+}
+
+func TestErrorsWithLostRequestTotalScoreZero(t *testing.T) {
+	// The request counter was lost. 5 errors / 0 requests is +Inf, which makes the raw score -Inf.
+	rollout := evaluateRollout(rolloutMetrics{
+		answered:      920,
+		correct:       880,
+		totalQueries:  1000,
+		http5xx:       5,
+		totalRequests: 0,
+		p99LatencyMs:  185,
+		replicaLagMs:  10,
+	})
+
+	if rollout.Score() != 0 {
+		t.Fatalf("rollout with lost request total = %v, want 0", rollout.Score())
+	}
+}
+
+func TestNegativeErrorCountClampsToOne(t *testing.T) {
+	// A counter reset can make the error delta negative. -5 errors / 0 requests is -Inf.
+	// The raw score is then +Inf.
+	rollout := evaluateRollout(rolloutMetrics{
+		answered:      920,
+		correct:       880,
+		totalQueries:  1000,
+		http5xx:       -5,
+		totalRequests: 0,
+		p99LatencyMs:  185,
+		replicaLagMs:  10,
+	})
+
+	if errors, ok := rollout.At("HTTP5xx"); !ok || errors.Score() != 1 {
+		t.Fatalf("HTTP5xx after counter reset = (%v, ok=%v), want 1", errors.Score(), ok)
 	}
 }
 
