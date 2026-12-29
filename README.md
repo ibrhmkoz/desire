@@ -45,7 +45,7 @@ M (geometric): 0.8434
 
 ### 1. Flat Trees, One Boundary
 
-Different signals speak different units. Latency uses milliseconds, error rates use ratios, and retries use counts. Every node in `merit` speaks one unit (`[0, 1]` Harrington desirability, where `0` is unacceptable and `1` is ideal).
+Different signals speak different units. Latency uses milliseconds, error rates use ratios, and retries use counts. Every node in `merit` speaks one unit (`[0, 1]` Harrington desirability, where `0` is unacceptable and `1` is ideal). The root score is your figure of merit (one summary number for comparing runs or rollouts).
 
 Keep raw measurements and red lines inside `Leaf` constructors. Do not split a tree into taxonomy folders like `Guardrails` vs. `Utility`. Every branch must express a real trade-off.
 

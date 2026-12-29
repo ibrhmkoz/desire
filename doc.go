@@ -4,7 +4,7 @@
 // Map each raw signal and its red-line cliff to [0, 1] once at the [Leaf] boundary.
 // Here 0 means unacceptable and 1 means ideal. The rest of the tree sees only [0, 1] scores.
 //
-// Build metrics from small composable nodes instead of one monolith.
+// Build a figure of merit (one summary score for comparing runs or rollouts) from small composable nodes instead of one monolith.
 // Keep the tree flat. Skip folder nodes that only group names without a real trade-off.
 //
 //	m := merit.WeightedGeometric("M",
