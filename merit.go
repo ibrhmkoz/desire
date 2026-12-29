@@ -1,4 +1,4 @@
-package desire
+package merit
 
 import (
 	"fmt"
@@ -25,7 +25,7 @@ type Weighted struct {
 // Weight panics if weight is NaN, negative, or above 1e15.
 func Weight(node Node, weight float64) Weighted {
 	if !(0 <= weight && weight <= maxWeight) {
-		panic(fmt.Sprintf("desire: weight %v out of [0, 1e15]", weight))
+		panic(fmt.Sprintf("merit: weight %v out of [0, 1e15]", weight))
 	}
 	if weight < minWeight {
 		weight = 0
@@ -112,7 +112,7 @@ func indent(block string, last bool) string {
 // Scores below 1e-9 settle to 0. Leaf panics if score is NaN or outside [0, 1].
 func Leaf(name string, score float64) Node {
 	if !(0 <= score && score <= 1) {
-		panic(fmt.Sprintf("desire: leaf %q score %v out of [0, 1]", name, score))
+		panic(fmt.Sprintf("merit: leaf %q score %v out of [0, 1]", name, score))
 	}
 	if score < minScore {
 		score = 0

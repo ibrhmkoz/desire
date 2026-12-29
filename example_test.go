@@ -1,21 +1,21 @@
-package desire_test
+package merit_test
 
 import (
 	"fmt"
 
-	"github.com/ibrhmkoz/desire"
+	"github.com/ibrhmkoz/merit"
 )
 
 func Example() {
-	evaluate := func(accuracy, coverage, speed float64) desire.Node {
-		quality := desire.Harmonic("Quality",
-			desire.Leaf("Accuracy", accuracy),
-			desire.Leaf("Coverage", coverage),
+	evaluate := func(accuracy, coverage, speed float64) merit.Node {
+		quality := merit.Harmonic("Quality",
+			merit.Leaf("Accuracy", accuracy),
+			merit.Leaf("Coverage", coverage),
 		)
-		return desire.WeightedGeometric(
-			"D",
-			desire.Weight(quality, 4),
-			desire.Weight(desire.Leaf("Speed", speed), 1),
+		return merit.WeightedGeometric(
+			"M",
+			merit.Weight(quality, 4),
+			merit.Weight(merit.Leaf("Speed", speed), 1),
 		)
 	}
 
@@ -26,13 +26,13 @@ func Example() {
 	fmt.Println()
 	fmt.Println(cheated)
 	// Output:
-	// D (geometric): 0.8434
+	// M (geometric): 0.8434
 	// ├─ 80% Quality (harmonic): 0.8836
 	// │  ├─ Accuracy: 0.9200
 	// │  └─ Coverage: 0.8500
 	// └─ 20% Speed: 0.7000
 	//
-	// D (geometric): 0.7181
+	// M (geometric): 0.7181
 	// ├─ 80% Quality (harmonic): 0.6696
 	// │  ├─ Accuracy: 0.9400
 	// │  └─ Coverage: 0.5200

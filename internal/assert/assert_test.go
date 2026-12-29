@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ibrhmkoz/desire/internal/assert"
+	"github.com/ibrhmkoz/merit/internal/assert"
 )
 
 type spyTB struct {

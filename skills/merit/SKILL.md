@@ -1,15 +1,15 @@
 ---
-name: desire
-description: Design, compose, and stress-test a composite [0, 1] Harrington desirability tree in Go using github.com/ibrhmkoz/desire. Use when building an evaluation metric, rollout health score, benchmark score, or auditing an existing metric for Goodhart gaming, taxonomy bloat, or broken trade-offs.
+name: merit
+description: Design, compose, and stress-test a composite [0, 1] score tree (figure of merit) in Go using github.com/ibrhmkoz/merit. Use when building an evaluation metric, rollout health score, benchmark score, or auditing an existing metric for Goodhart gaming, taxonomy bloat, or broken trade-offs.
 ---
 
-# Designing Metrics with `desire`
+# Designing Metrics with `merit`
 
 Build the metric bottom-up in four steps. Do not skip step 4.
 
 ## 1. Convert Raw Signals at the Leaf Boundary
 
-Every raw signal enters the tree once, through one `desire.Leaf(name, score)` constructor.
+Every raw signal enters the tree once, through one `merit.Leaf(name, score)` constructor.
 Put both the desirability curve and any red-line cliff inside that constructor.
 
 - `0` means unacceptable. `1` means ideal.
@@ -18,11 +18,11 @@ Put both the desirability curve and any red-line cliff inside that constructor.
 - Fallback checks ("primary or replica succeeded") happen inside the leaf, never as an OR node in the tree.
 
 ```go
-func httpErrors(rate float64) desire.Node {
+func httpErrors(rate float64) merit.Node {
     if math.IsNaN(rate) || rate < 0 || rate > 0.05 {
-        return desire.Leaf("HTTP5xx", 0)
+        return merit.Leaf("HTTP5xx", 0)
     }
-    return desire.Leaf("HTTP5xx", math.Exp(-rate/0.02))
+    return merit.Leaf("HTTP5xx", math.Exp(-rate/0.02))
 }
 ```
 
@@ -40,7 +40,7 @@ Extra nesting distorts effective weights and hides bottlenecks.
 
 ## 3. Pick the Combinator by Trade-off
 
-`desire` provides three idempotent, continuously zero-absorbing combinators.
+`merit` provides three idempotent, continuously zero-absorbing combinators.
 
 | Combinator | Behavior | Use for |
 | :--- | :--- | :--- |

@@ -1,11 +1,11 @@
-# desire
+# merit
 
-Harrington `[0, 1]` desirability trees for Go (`0` = unacceptable, `1` = ideal). Strong signals never mask a broken one. Zero runtime dependencies.
+Composable `[0, 1]` score trees for Go (`0` = unacceptable, `1` = ideal). Strong signals never mask a broken one. Zero runtime dependencies.
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/ibrhmkoz/desire.svg)](https://pkg.go.dev/github.com/ibrhmkoz/desire)
+[![Go Reference](https://pkg.go.dev/badge/github.com/ibrhmkoz/merit.svg)](https://pkg.go.dev/github.com/ibrhmkoz/merit)
 
 ```sh
-go get github.com/ibrhmkoz/desire
+go get github.com/ibrhmkoz/merit
 ```
 
 ## Example
@@ -13,28 +13,28 @@ go get github.com/ibrhmkoz/desire
 Map each raw signal and its red-line cliff to `[0, 1]` once at the `Leaf` boundary. Compose them into a tree you can query at any branch.
 
 ```go
-func httpErrors(rate float64) desire.Node {
+func httpErrors(rate float64) merit.Node {
     if math.IsNaN(rate) || rate < 0 || rate > 0.05 { // Red line lives at the leaf boundary.
-        return desire.Leaf("HTTP5xx", 0)
+        return merit.Leaf("HTTP5xx", 0)
     }
-    return desire.Leaf("HTTP5xx", math.Exp(-rate/0.02))
+    return merit.Leaf("HTTP5xx", math.Exp(-rate/0.02))
 }
 
-quality := desire.Harmonic("Quality",
-    desire.Leaf("Accuracy", 0.92),
-    desire.Leaf("Coverage", 0.85),
+quality := merit.Harmonic("Quality",
+    merit.Leaf("Accuracy", 0.92),
+    merit.Leaf("Coverage", 0.85),
 )
 
-d := desire.WeightedGeometric("D",
-    desire.Weight(quality, 4),
-    desire.Weight(desire.Leaf("Speed", 0.70), 1),
+m := merit.WeightedGeometric("M",
+    merit.Weight(quality, 4),
+    merit.Weight(merit.Leaf("Speed", 0.70), 1),
 )
 
-fmt.Println(d)
+fmt.Println(m)
 ```
 
 ```text
-D (geometric): 0.8434
+M (geometric): 0.8434
 ├─ 80% Quality (harmonic): 0.8836
 │  ├─ Accuracy: 0.9200
 │  └─ Coverage: 0.8500
@@ -45,14 +45,14 @@ D (geometric): 0.8434
 
 ### 1. Flat Trees, One Boundary
 
-Different signals speak different units. Latency uses milliseconds, error rates use ratios, and retries use counts. Every node in `desire` speaks one unit (`[0, 1]` Harrington desirability).
+Different signals speak different units. Latency uses milliseconds, error rates use ratios, and retries use counts. Every node in `merit` speaks one unit (`[0, 1]` Harrington desirability, where `0` is unacceptable and `1` is ideal).
 
 Keep raw measurements and red lines inside `Leaf` constructors. Do not split a tree into taxonomy folders like `Guardrails` vs. `Utility`. Every branch must express a real trade-off.
 
 ```text
 No (taxonomy folders, duplicate reads):       Yes (flat tree, one leaf per signal):
 
-D                                             D (geometric)
+M                                             M (geometric)
 ├─ Guardrails                                 ├─ Quality (harmonic)
 │  ├─ HTTP5xxRedLine                          │  ├─ Accuracy  (red line + curve)
 │  └─ LatencyRedLine                          │  └─ Coverage  (red line + curve)
@@ -63,7 +63,7 @@ D                                             D (geometric)
 
 ### 2. Only Three Combinators
 
-Like Dijkstra banning `GOTO`, `desire` removes operators that silently break composition. Every combinator obeys two invariants.
+Like Dijkstra banning `GOTO`, `merit` removes operators that silently break composition. Every combinator obeys two invariants.
 
 1. **Idempotent.** `op(x, ..., x) = x`. Adding children never shrinks or inflates the scale.
 2. **Continuously zero-absorbing.** As any active child approaches `0`, the result smoothly approaches `0`. `0` is not a magic sentinel. It is the continuous bottom of `[0, 1]`.

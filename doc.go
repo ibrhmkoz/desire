@@ -1,4 +1,4 @@
-// Package desire composes [0, 1] Harrington desirability leaves into a queryable tree.
+// Package merit composes [0, 1] scores into a queryable tree where strong signals never mask a broken one.
 //
 // Different signals speak different units. Latency arrives in milliseconds, error rates in percent, and counts in integers.
 // Map each raw signal and its red-line cliff to [0, 1] once at the [Leaf] boundary.
@@ -7,9 +7,9 @@
 // Build metrics from small composable nodes instead of one monolith.
 // Keep the tree flat. Skip folder nodes that only group names without a real trade-off.
 //
-//	d := desire.WeightedGeometric("D",
-//		desire.Weight(desire.Harmonic("Quality", desire.Leaf("Accuracy", 0.92), desire.Leaf("Coverage", 0.85)), 4),
-//		desire.Weight(desire.Leaf("Speed", 0.70), 1),
+//	m := merit.WeightedGeometric("M",
+//		merit.Weight(merit.Harmonic("Quality", merit.Leaf("Accuracy", 0.92), merit.Leaf("Coverage", 0.85)), 4),
+//		merit.Weight(merit.Leaf("Speed", 0.70), 1),
 //	)
 //
 // Every combinator is idempotent. Combining equal scores x always yields x.
@@ -18,4 +18,4 @@
 //
 // Only three trade-offs remain. [Min] enforces a strict floor. [Harmonic] highlights bottlenecks. [Geometric] balances proportional axes.
 // Treat the composed metric like software and test that adversarial runs score lower than honest runs.
-package desire
+package merit

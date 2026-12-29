@@ -1,4 +1,4 @@
-package desire_test
+package merit_test
 
 import (
 	"math"
@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ibrhmkoz/desire"
-	"github.com/ibrhmkoz/desire/internal/assert"
+	"github.com/ibrhmkoz/merit"
+	"github.com/ibrhmkoz/merit/internal/assert"
 )
 
 type rolloutMetrics struct {
@@ -20,57 +20,57 @@ type rolloutMetrics struct {
 	replicaLagMs  float64
 }
 
-func evaluateRollout(m rolloutMetrics) desire.Node {
-	quality := desire.Harmonic("Quality",
+func evaluateRollout(m rolloutMetrics) merit.Node {
+	quality := merit.Harmonic("Quality",
 		ratioLeaf("Precision", m.correct, m.answered),
 		ratioLeaf("Recall", m.correct, m.totalQueries),
 	)
-	reliability := desire.Min("Reliability",
+	reliability := merit.Min("Reliability",
 		httpErrorsLeaf(m.http5xx, m.totalRequests),
 		replicaLagLeaf(m.replicaLagMs),
 	)
 	latency := p99LatencyLeaf(m.p99LatencyMs)
 
-	return desire.WeightedGeometric("Rollout",
-		desire.Weight(quality, 4),
-		desire.Weight(reliability, 4),
-		desire.Weight(latency, 2),
+	return merit.WeightedGeometric("Rollout",
+		merit.Weight(quality, 4),
+		merit.Weight(reliability, 4),
+		merit.Weight(latency, 2),
 	)
 }
 
-func ratioLeaf(name string, good, total float64) desire.Node {
+func ratioLeaf(name string, good, total float64) merit.Node {
 	if !(total > 0 && good > 0) {
-		return desire.Leaf(name, 0)
+		return merit.Leaf(name, 0)
 	}
-	return desire.Leaf(name, min(1, good/total))
+	return merit.Leaf(name, min(1, good/total))
 }
 
-func httpErrorsLeaf(http5xx, totalRequests float64) desire.Node {
+func httpErrorsLeaf(http5xx, totalRequests float64) merit.Node {
 	if !(totalRequests > 0 && http5xx >= 0) {
-		return desire.Leaf("HTTP5xx", 0)
+		return merit.Leaf("HTTP5xx", 0)
 	}
 	rate := http5xx / totalRequests
 	if rate >= 0.05 {
-		return desire.Leaf("HTTP5xx", 0)
+		return merit.Leaf("HTTP5xx", 0)
 	}
-	return desire.Leaf("HTTP5xx", 1-rate/0.05)
+	return merit.Leaf("HTTP5xx", 1-rate/0.05)
 }
 
-func replicaLagLeaf(lagMs float64) desire.Node {
+func replicaLagLeaf(lagMs float64) merit.Node {
 	if !(0 <= lagMs && lagMs < 100) {
-		return desire.Leaf("ReplicaLag", 0)
+		return merit.Leaf("ReplicaLag", 0)
 	}
-	return desire.Leaf("ReplicaLag", 1-lagMs/100)
+	return merit.Leaf("ReplicaLag", 1-lagMs/100)
 }
 
-func p99LatencyLeaf(ms float64) desire.Node {
+func p99LatencyLeaf(ms float64) merit.Node {
 	if !(0 <= ms && ms < 500) {
-		return desire.Leaf("P99Latency", 0)
+		return merit.Leaf("P99Latency", 0)
 	}
 	if ms <= 50 {
-		return desire.Leaf("P99Latency", 1)
+		return merit.Leaf("P99Latency", 1)
 	}
-	return desire.Leaf("P99Latency", (500-ms)/450)
+	return merit.Leaf("P99Latency", (500-ms)/450)
 }
 
 func TestHealthyRollout(t *testing.T) {
@@ -311,37 +311,37 @@ func TestBrokenTrafficCountersScoreZeroAtLeafBoundary(t *testing.T) {
 func TestLeafAndWeightRejectOutOfContractInputsAndSettleDust(t *testing.T) {
 	for _, invalidScore := range []float64{math.NaN(), math.Inf(-1), math.Inf(1), -0.0001, 1.0001} {
 		assertPanics(t, "Leaf", invalidScore, func() {
-			desire.Leaf("Speed", invalidScore)
+			merit.Leaf("Speed", invalidScore)
 		})
 	}
 
-	negZeroLeaf := desire.Leaf("Speed", math.Copysign(0, -1))
+	negZeroLeaf := merit.Leaf("Speed", math.Copysign(0, -1))
 	if negZeroLeaf.Score() != 0 || math.Signbit(negZeroLeaf.Score()) {
 		t.Fatalf("Leaf(-0.0) = %v (signbit=%v), want +0", negZeroLeaf.Score(), math.Signbit(negZeroLeaf.Score()))
 	}
-	if got := desire.Leaf("Speed", 5e-10).Score(); got != 0 {
+	if got := merit.Leaf("Speed", 5e-10).Score(); got != 0 {
 		t.Fatalf("Leaf(5e-10) = %g, want 0", got)
 	}
-	if got := desire.Leaf("Speed", 1e-9).Score(); got != 1e-9 {
+	if got := merit.Leaf("Speed", 1e-9).Score(); got != 1e-9 {
 		t.Fatalf("Leaf(1e-9) = %g, want 1e-9", got)
 	}
-	if got := desire.Leaf("Speed", 1).Score(); got != 1 {
+	if got := merit.Leaf("Speed", 1).Score(); got != 1 {
 		t.Fatalf("Leaf(1) = %g, want 1", got)
 	}
 
-	leaf := desire.Leaf("Speed", 0.80)
+	leaf := merit.Leaf("Speed", 0.80)
 	for _, invalidWeight := range []float64{math.NaN(), math.Inf(-1), math.Inf(1), -0.0001, 1.01e15} {
 		assertPanics(t, "Weight", invalidWeight, func() {
-			desire.Weight(leaf, invalidWeight)
+			merit.Weight(leaf, invalidWeight)
 		})
 	}
 
-	canary := desire.Leaf("Canary", 0)
+	canary := merit.Leaf("Canary", 0)
 	for _, drainedWeight := range []float64{math.Copysign(0, -1), 0, 5e-7} {
-		fleet := desire.WeightedGeometric("Fleet",
-			desire.Weight(leaf, 1),
-			desire.Weight(canary, drainedWeight),
-			desire.Weighted{},
+		fleet := merit.WeightedGeometric("Fleet",
+			merit.Weight(leaf, 1),
+			merit.Weight(canary, drainedWeight),
+			merit.Weighted{},
 		)
 		if fleet.Score() != 0.80 {
 			t.Fatalf("drained weight %g altered score to %v, want 0.80", drainedWeight, fleet.Score())
@@ -351,9 +351,9 @@ func TestLeafAndWeightRejectOutOfContractInputsAndSettleDust(t *testing.T) {
 		}
 	}
 
-	microCanary := desire.WeightedGeometric("Fleet",
-		desire.Weight(leaf, 1e15),
-		desire.Weight(canary, 1e-6),
+	microCanary := merit.WeightedGeometric("Fleet",
+		merit.Weight(leaf, 1e15),
+		merit.Weight(canary, 1e-6),
 	)
 	if _, ok := microCanary.At("Canary"); !ok || microCanary.Score() != 0 {
 		t.Fatalf("active 1e-6 weight alongside 1e15 must stay in tree and absorb 0: score=%v ok=%v", microCanary.Score(), ok)
@@ -371,33 +371,33 @@ func assertPanics(t *testing.T, fn string, input float64, call func()) {
 }
 
 func TestContinuousZeroAbsorptionAndTrafficWeights(t *testing.T) {
-	precision := desire.Leaf("Precision", 0.90)
-	recall := desire.Leaf("Recall", 0.40)
+	precision := merit.Leaf("Precision", 0.90)
+	recall := merit.Leaf("Recall", 0.40)
 
-	assert.Prints(t, desire.Min("F", precision, recall), `
+	assert.Prints(t, merit.Min("F", precision, recall), `
 		F (min): 0.4000
 		├─ Precision: 0.9000
 		└─ Recall: 0.4000
 	`)
-	assert.Prints(t, desire.Harmonic("F1", precision, recall), `
+	assert.Prints(t, merit.Harmonic("F1", precision, recall), `
 		F1 (harmonic): 0.5538
 		├─ Precision: 0.9000
 		└─ Recall: 0.4000
 	`)
-	assert.Prints(t, desire.Geometric("G", precision, recall), `
+	assert.Prints(t, merit.Geometric("G", precision, recall), `
 		G (geometric): 0.6000
 		├─ Precision: 0.9000
 		└─ Recall: 0.4000
 	`)
 
 	// As one leaf approaches 0 alongside 1.0 siblings across [1e-9, 1], every combinator approaches 0 smoothly.
-	healthy := desire.Leaf("Healthy", 1.0)
+	healthy := merit.Leaf("Healthy", 1.0)
 	for _, x := range []float64{1e-2, 1e-6, 1e-9, 0} {
-		weak := desire.Leaf("Weak", x)
-		h := desire.Harmonic("H", weak, healthy, healthy).Score()
-		wh := desire.WeightedHarmonic("WH", desire.Weight(weak, 1), desire.Weight(healthy, 2)).Score()
-		g := desire.Geometric("G", weak, healthy, healthy).Score()
-		wg := desire.WeightedGeometric("WG", desire.Weight(weak, 1), desire.Weight(healthy, 2)).Score()
+		weak := merit.Leaf("Weak", x)
+		h := merit.Harmonic("H", weak, healthy, healthy).Score()
+		wh := merit.WeightedHarmonic("WH", merit.Weight(weak, 1), merit.Weight(healthy, 2)).Score()
+		g := merit.Geometric("G", weak, healthy, healthy).Score()
+		wg := merit.WeightedGeometric("WG", merit.Weight(weak, 1), merit.Weight(healthy, 2)).Score()
 		if x == 0 && (h != 0 || wh != 0 || g != 0 || wg != 0) {
 			t.Fatalf("zero leaf must absorb to 0: h=%g wh=%g g=%g wg=%g", h, wh, g, wg)
 		}
@@ -407,13 +407,13 @@ func TestContinuousZeroAbsorptionAndTrafficWeights(t *testing.T) {
 	}
 
 	// Traffic weights normalize automatically: 400:100 requests matches 0.80:0.20 shares.
-	usEast := desire.Leaf("USEast", 0.90)
-	euWest := desire.Leaf("EUWest", 0.50)
+	usEast := merit.Leaf("USEast", 0.90)
+	euWest := merit.Leaf("EUWest", 0.50)
 	wantHarm := 1 / (0.80/0.90 + 0.20/0.50)
 	wantGeom := math.Pow(0.90, 0.80) * math.Pow(0.50, 0.20)
 
-	harmCounts := desire.WeightedHarmonic("GlobalH", desire.Weight(usEast, 400), desire.Weight(euWest, 100))
-	harmShares := desire.WeightedHarmonic("GlobalH", desire.Weight(usEast, 0.80), desire.Weight(euWest, 0.20))
+	harmCounts := merit.WeightedHarmonic("GlobalH", merit.Weight(usEast, 400), merit.Weight(euWest, 100))
+	harmShares := merit.WeightedHarmonic("GlobalH", merit.Weight(usEast, 0.80), merit.Weight(euWest, 0.20))
 	if !(math.Abs(harmCounts.Score()-wantHarm) <= 1e-12 && math.Abs(harmShares.Score()-wantHarm) <= 1e-12) {
 		t.Fatalf("WeightedHarmonic 400:100 (%v) vs 0.80:0.20 (%v), want %v", harmCounts.Score(), harmShares.Score(), wantHarm)
 	}
@@ -423,15 +423,15 @@ func TestContinuousZeroAbsorptionAndTrafficWeights(t *testing.T) {
 		└─ 20% EUWest: 0.5000
 	`)
 
-	geomCounts := desire.WeightedGeometric("GlobalG", desire.Weight(usEast, 400), desire.Weight(euWest, 100))
-	geomShares := desire.WeightedGeometric("GlobalG", desire.Weight(usEast, 0.80), desire.Weight(euWest, 0.20))
+	geomCounts := merit.WeightedGeometric("GlobalG", merit.Weight(usEast, 400), merit.Weight(euWest, 100))
+	geomShares := merit.WeightedGeometric("GlobalG", merit.Weight(usEast, 0.80), merit.Weight(euWest, 0.20))
 	if !(math.Abs(geomCounts.Score()-wantGeom) <= 1e-12 && math.Abs(geomShares.Score()-wantGeom) <= 1e-12) {
 		t.Fatalf("WeightedGeometric 400:100 (%v) vs 0.80:0.20 (%v), want %v", geomCounts.Score(), geomShares.Score(), wantGeom)
 	}
 
-	skewed := desire.WeightedGeometric("Skewed",
-		desire.Weight(desire.Leaf("Canary", 0.50), 1),
-		desire.Weight(usEast, 999),
+	skewed := merit.WeightedGeometric("Skewed",
+		merit.Weight(merit.Leaf("Canary", 0.50), 1),
+		merit.Weight(usEast, 999),
 	)
 	assert.Prints(t, skewed, `
 		Skewed (geometric): 0.8995
@@ -439,9 +439,9 @@ func TestContinuousZeroAbsorptionAndTrafficWeights(t *testing.T) {
 		└─ 99% USEast: 0.9000
 	`)
 
-	halfPercent := desire.WeightedGeometric("HalfPercent",
-		desire.Weight(desire.Leaf("Canary", 0.50), 1),
-		desire.Weight(usEast, 199),
+	halfPercent := merit.WeightedGeometric("HalfPercent",
+		merit.Weight(merit.Leaf("Canary", 0.50), 1),
+		merit.Weight(usEast, 199),
 	)
 	assert.Prints(t, halfPercent, `
 		HalfPercent (geometric): 0.8974
@@ -449,19 +449,19 @@ func TestContinuousZeroAbsorptionAndTrafficWeights(t *testing.T) {
 		└─ 99% USEast: 0.9000
 	`)
 
-	soleActive := desire.WeightedGeometric("Sole",
-		desire.Weight(usEast, 50),
-		desire.Weight(desire.Leaf("Drained", 0.00), 0),
+	soleActive := merit.WeightedGeometric("Sole",
+		merit.Weight(usEast, 50),
+		merit.Weight(merit.Leaf("Drained", 0.00), 0),
 	)
 	assert.Prints(t, soleActive, `
 		Sole (geometric): 0.9000
 		└─ 100% USEast: 0.9000
 	`)
 
-	idealFleet := desire.WeightedHarmonic("IdealFleet",
-		desire.Weight(desire.Leaf("API", 1), 2),
-		desire.Weight(desire.Leaf("DB", 1), 3),
-		desire.Weight(desire.Leaf("Cache", 1), 1),
+	idealFleet := merit.WeightedHarmonic("IdealFleet",
+		merit.Weight(merit.Leaf("API", 1), 2),
+		merit.Weight(merit.Leaf("DB", 1), 3),
+		merit.Weight(merit.Leaf("Cache", 1), 1),
 	)
 	if idealFleet.Score() != 1 {
 		t.Fatalf("all-ideal fleet = %.17f, want exact 1", idealFleet.Score())
@@ -469,20 +469,20 @@ func TestContinuousZeroAbsorptionAndTrafficWeights(t *testing.T) {
 }
 
 func TestEmptyAndSubtreeEdgeCases(t *testing.T) {
-	if desire.Min("EmptyMin").Score() != 0 ||
-		desire.Harmonic("EmptyHarm").Score() != 0 ||
-		desire.Geometric("EmptyGeom").Score() != 0 ||
-		desire.WeightedHarmonic("EmptyWH").Score() != 0 ||
-		desire.WeightedGeometric("EmptyWG").Score() != 0 {
+	if merit.Min("EmptyMin").Score() != 0 ||
+		merit.Harmonic("EmptyHarm").Score() != 0 ||
+		merit.Geometric("EmptyGeom").Score() != 0 ||
+		merit.WeightedHarmonic("EmptyWH").Score() != 0 ||
+		merit.WeightedGeometric("EmptyWG").Score() != 0 {
 		t.Fatal("combinators with no children must score 0")
 	}
-	assert.Prints(t, desire.Min("EmptyMin"), `
+	assert.Prints(t, merit.Min("EmptyMin"), `
 		EmptyMin (min): 0.0000
 	`)
 
-	noActiveTraffic := desire.WeightedGeometric("Drained",
-		desire.Weight(desire.Leaf("USEast", 0.90), 0),
-		desire.Weight(desire.Leaf("EUWest", 0.80), 0),
+	noActiveTraffic := merit.WeightedGeometric("Drained",
+		merit.Weight(merit.Leaf("USEast", 0.90), 0),
+		merit.Weight(merit.Leaf("EUWest", 0.80), 0),
 	)
 	if _, ok := noActiveTraffic.At("USEast"); ok {
 		t.Fatal("drained region must not resolve via At")
@@ -492,7 +492,7 @@ func TestEmptyAndSubtreeEdgeCases(t *testing.T) {
 	`)
 
 	// A zero-value Node is an unnamed leaf with score 0.0.
-	var zero desire.Node
+	var zero merit.Node
 	if _, ok := zero.At("USEast"); ok {
 		t.Fatal("zero Node must not match named At query")
 	}
@@ -503,9 +503,9 @@ func TestEmptyAndSubtreeEdgeCases(t *testing.T) {
 		t.Fatalf("zero.String() = %q, want 0.0000", got)
 	}
 
-	partial := desire.WeightedGeometric("Partial",
-		desire.Weight(zero, 1),
-		desire.Weight(desire.Leaf("USEast", 0.90), 1),
+	partial := merit.WeightedGeometric("Partial",
+		merit.Weight(zero, 1),
+		merit.Weight(merit.Leaf("USEast", 0.90), 1),
 	)
 	if got, ok := partial.At("USEast"); !ok || got.Score() != 0.90 {
 		t.Fatalf("named sibling next to zero Node = (%v, ok=%v), want (0.90, true)", got.Score(), ok)
@@ -517,12 +517,12 @@ func TestEmptyAndSubtreeEdgeCases(t *testing.T) {
 	`)
 
 	// Three-level nesting exercises both "│  " and "   " continuation prefixes, including unnamed branches.
-	multiRegion := desire.Geometric("Global",
-		desire.Min("",
-			desire.Harmonic("Sub", desire.Leaf("L1", 0.90), desire.Leaf("L2", 0.80)),
-			desire.Leaf("Latency", 0.50),
+	multiRegion := merit.Geometric("Global",
+		merit.Min("",
+			merit.Harmonic("Sub", merit.Leaf("L1", 0.90), merit.Leaf("L2", 0.80)),
+			merit.Leaf("Latency", 0.50),
 		),
-		desire.Min("Backup", desire.Leaf("Latency", 0.90)),
+		merit.Min("Backup", merit.Leaf("Latency", 0.90)),
 	)
 	if root, ok := multiRegion.At("Global"); !ok || root.Score() != multiRegion.Score() {
 		t.Fatalf("At(Global) = (%v, ok=%v), want root %v", root.Score(), ok, multiRegion.Score())
@@ -553,10 +553,10 @@ func TestEmptyAndSubtreeEdgeCases(t *testing.T) {
 	`)
 
 	// Mutating a caller slice after construction never alters an evaluated tree.
-	stages := []desire.Node{desire.Leaf("HTTP5xx", 0.90)}
-	pipelineMin := desire.Min("PipelineMin", stages...)
-	pipelineGeom := desire.Geometric("PipelineGeom", stages...)
-	stages[0] = desire.Leaf("ReplicaLag", 0.80)
+	stages := []merit.Node{merit.Leaf("HTTP5xx", 0.90)}
+	pipelineMin := merit.Min("PipelineMin", stages...)
+	pipelineGeom := merit.Geometric("PipelineGeom", stages...)
+	stages[0] = merit.Leaf("ReplicaLag", 0.80)
 	if _, ok := pipelineMin.At("HTTP5xx"); !ok {
 		t.Fatal("Min lost HTTP5xx after caller mutated input slice")
 	}
@@ -576,15 +576,15 @@ func TestAlgebraicProperties(t *testing.T) {
 		w2 := 0.1 + rng.Float64()*5
 		w3 := 0.1 + rng.Float64()*5
 
-		errors := desire.Leaf("HTTP5xx", x)
-		latency := desire.Leaf("P99Latency", y)
-		lag := desire.Leaf("ReplicaLag", z)
+		errors := merit.Leaf("HTTP5xx", x)
+		latency := merit.Leaf("P99Latency", y)
+		lag := merit.Leaf("ReplicaLag", z)
 		effectiveX := errors.Score()
 
 		// Equal weights preserve Min <= Harmonic <= Geometric inside [0, 1].
-		minScore := desire.Min("Rollout", errors, latency, lag).Score()
-		harmScore := desire.Harmonic("Rollout", errors, latency, lag).Score()
-		geomScore := desire.Geometric("Rollout", errors, latency, lag).Score()
+		minScore := merit.Min("Rollout", errors, latency, lag).Score()
+		harmScore := merit.Harmonic("Rollout", errors, latency, lag).Score()
+		geomScore := merit.Geometric("Rollout", errors, latency, lag).Score()
 		for i, got := range []float64{minScore, harmScore, geomScore} {
 			if math.IsNaN(got) || got < 0 || got > 1 {
 				t.Fatalf("trial %d op %d out of [0, 1]: %v", trial, i, got)
@@ -595,61 +595,61 @@ func TestAlgebraicProperties(t *testing.T) {
 		}
 
 		// Weighted ordering preserves Min <= WeightedHarmonic <= WeightedGeometric.
-		wErrors := desire.Weight(errors, w1)
-		wLatency := desire.Weight(latency, w2)
-		wLag := desire.Weight(lag, w3)
-		wHarm := desire.WeightedHarmonic("Rollout", wErrors, wLatency, wLag).Score()
-		wGeom := desire.WeightedGeometric("Rollout", wErrors, wLatency, wLag).Score()
+		wErrors := merit.Weight(errors, w1)
+		wLatency := merit.Weight(latency, w2)
+		wLag := merit.Weight(lag, w3)
+		wHarm := merit.WeightedHarmonic("Rollout", wErrors, wLatency, wLag).Score()
+		wGeom := merit.WeightedGeometric("Rollout", wErrors, wLatency, wLag).Score()
 		if minScore > wHarm || wHarm > wGeom+1e-12 {
 			t.Fatalf("trial %d weighted ordering broken: min=%.15f harm=%.15f geom=%.15f", trial, minScore, wHarm, wGeom)
 		}
 
 		// Permutation invariance: reordering children preserves the score.
-		if !(math.Abs(desire.Harmonic("Rollout", lag, errors, latency).Score()-harmScore) <= 1e-12) {
+		if !(math.Abs(merit.Harmonic("Rollout", lag, errors, latency).Score()-harmScore) <= 1e-12) {
 			t.Fatalf("trial %d Harmonic permutation drift", trial)
 		}
-		if !(math.Abs(desire.Geometric("Rollout", lag, errors, latency).Score()-geomScore) <= 1e-12) {
+		if !(math.Abs(merit.Geometric("Rollout", lag, errors, latency).Score()-geomScore) <= 1e-12) {
 			t.Fatalf("trial %d Geometric permutation drift", trial)
 		}
-		if !(math.Abs(desire.WeightedHarmonic("Rollout", wLag, wErrors, wLatency).Score()-wHarm) <= 1e-12) {
+		if !(math.Abs(merit.WeightedHarmonic("Rollout", wLag, wErrors, wLatency).Score()-wHarm) <= 1e-12) {
 			t.Fatalf("trial %d WeightedHarmonic permutation drift", trial)
 		}
-		if !(math.Abs(desire.WeightedGeometric("Rollout", wLag, wErrors, wLatency).Score()-wGeom) <= 1e-12) {
+		if !(math.Abs(merit.WeightedGeometric("Rollout", wLag, wErrors, wLatency).Score()-wGeom) <= 1e-12) {
 			t.Fatalf("trial %d WeightedGeometric permutation drift", trial)
 		}
 
 		// Monotonicity: improving one signal never lowers the parent score.
-		betterErrors := desire.Leaf("HTTP5xx", min(1, x+0.05))
-		wBetterErrors := desire.Weight(betterErrors, w1)
-		if desire.Min("Rollout", betterErrors, latency, lag).Score() < minScore {
+		betterErrors := merit.Leaf("HTTP5xx", min(1, x+0.05))
+		wBetterErrors := merit.Weight(betterErrors, w1)
+		if merit.Min("Rollout", betterErrors, latency, lag).Score() < minScore {
 			t.Fatalf("trial %d Min violated monotonicity", trial)
 		}
-		if desire.Harmonic("Rollout", betterErrors, latency, lag).Score() < harmScore-1e-12 {
+		if merit.Harmonic("Rollout", betterErrors, latency, lag).Score() < harmScore-1e-12 {
 			t.Fatalf("trial %d Harmonic violated monotonicity", trial)
 		}
-		if desire.Geometric("Rollout", betterErrors, latency, lag).Score() < geomScore-1e-12 {
+		if merit.Geometric("Rollout", betterErrors, latency, lag).Score() < geomScore-1e-12 {
 			t.Fatalf("trial %d Geometric violated monotonicity", trial)
 		}
-		if desire.WeightedHarmonic("Rollout", wBetterErrors, wLatency, wLag).Score() < wHarm-1e-12 {
+		if merit.WeightedHarmonic("Rollout", wBetterErrors, wLatency, wLag).Score() < wHarm-1e-12 {
 			t.Fatalf("trial %d WeightedHarmonic violated monotonicity", trial)
 		}
-		if desire.WeightedGeometric("Rollout", wBetterErrors, wLatency, wLag).Score() < wGeom-1e-12 {
+		if merit.WeightedGeometric("Rollout", wBetterErrors, wLatency, wLag).Score() < wGeom-1e-12 {
 			t.Fatalf("trial %d WeightedGeometric violated monotonicity", trial)
 		}
 
 		// Exact idempotency: combining equal scores always yields that exact score.
-		s1 := desire.Leaf("US", effectiveX)
-		s2 := desire.Leaf("EU", effectiveX)
-		s3 := desire.Leaf("APAC", effectiveX)
-		ws1 := desire.Weight(s1, w1)
-		ws2 := desire.Weight(s2, w2)
-		ws3 := desire.Weight(s3, w3)
+		s1 := merit.Leaf("US", effectiveX)
+		s2 := merit.Leaf("EU", effectiveX)
+		s3 := merit.Leaf("APAC", effectiveX)
+		ws1 := merit.Weight(s1, w1)
+		ws2 := merit.Weight(s2, w2)
+		ws3 := merit.Weight(s3, w3)
 		for i, got := range []float64{
-			desire.Min("Fleet", s1, s2, s3).Score(),
-			desire.Harmonic("Fleet", s1, s2, s3).Score(),
-			desire.Geometric("Fleet", s1, s2, s3).Score(),
-			desire.WeightedHarmonic("Fleet", ws1, ws2, ws3).Score(),
-			desire.WeightedGeometric("Fleet", ws1, ws2, ws3).Score(),
+			merit.Min("Fleet", s1, s2, s3).Score(),
+			merit.Harmonic("Fleet", s1, s2, s3).Score(),
+			merit.Geometric("Fleet", s1, s2, s3).Score(),
+			merit.WeightedHarmonic("Fleet", ws1, ws2, ws3).Score(),
+			merit.WeightedGeometric("Fleet", ws1, ws2, ws3).Score(),
 		} {
 			if got != effectiveX {
 				t.Fatalf("trial %d idempotency broken at %d: got %.17f, want %.17f", trial, i, got, effectiveX)

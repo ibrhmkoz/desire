@@ -1,4 +1,4 @@
-module github.com/ibrhmkoz/desire
+module github.com/ibrhmkoz/merit
 
 go 1.24
 
